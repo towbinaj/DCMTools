@@ -7,6 +7,7 @@ directly. Top-level attributes only (sequences shown as a summary line).
 from __future__ import annotations
 
 import csv
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -34,6 +35,19 @@ def csv_safe(value) -> str:
     return s
 
 
+_CSV_GUARD_CHARS = ("=", "+", "-", "@", "\t", "\r")
+
+
+def csv_unsafe(cell: str) -> str:
+    """Inverse of :func:`csv_safe`: strip the one guard apostrophe it prepends,
+    so a value round-trips unchanged when a CSV export is read back in. Only an
+    apostrophe that precedes a real formula-trigger character is removed, so a
+    value that genuinely begins with ``'`` is left intact."""
+    if len(cell) >= 2 and cell[0] == "'" and cell[1] in _CSV_GUARD_CHARS:
+        return cell[1:]
+    return cell
+
+
 def write_csv(rows, dest, *, label_a: str = "A", label_b: str = "B") -> None:
     """Write diff ``rows`` to ``dest`` as CSV, neutralising every cell against
     spreadsheet formula injection.
@@ -50,6 +64,67 @@ def write_csv(rows, dest, *, label_a: str = "A", label_b: str = "B") -> None:
         for r in rows:
             w.writerow([csv_safe(r.status), csv_safe(r.cls), csv_safe(r.tag),
                         csv_safe(r.keyword), csv_safe(r.a), csv_safe(r.b)])
+
+
+# --- Tag Lister snapshot (export one header, load it back as a compare side) --
+_SNAPSHOT_HEADER = ("tag", "vr", "keyword", "value")
+_TOP_TAG_RE = re.compile(r"^\(([0-9A-Fa-f]{4}),([0-9A-Fa-f]{4})\)$")
+
+
+def write_tags_csv(rows, dest) -> None:
+    """Write a Tag Lister listing (``fileops.TagRow`` items: tag, keyword, vr,
+    value) to ``dest`` as CSV, neutralising every cell against spreadsheet
+    formula injection via :func:`csv_safe` - the same single escaped path the
+    comparison export uses. The file round-trips back into Tag Compare through
+    :func:`read_tags_snapshot`.
+    """
+    with open(dest, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow([csv_safe(h) for h in _SNAPSHOT_HEADER])
+        for r in rows:
+            w.writerow([csv_safe(r.tag), csv_safe(r.vr),
+                        csv_safe(r.keyword), csv_safe(r.value)])
+
+
+def read_tags_snapshot(path) -> tuple[dict, "SideSummary"]:
+    """Load a Tag Lister CSV export as ``(tag_map, SideSummary)`` so a saved
+    header can stand in for one side of a comparison.
+
+    ``tag_map`` is ``{(group, element): (keyword, value, vr)}`` - the same shape
+    :func:`dataset_tags` yields - so it feeds straight into :func:`diff_maps`.
+    Only top-level ``(gggg,eeee)`` rows are kept (indented sequence-item rows are
+    ignored), matching the top-level-only diff. The guard apostrophe that
+    :func:`csv_safe` may have added is stripped back off each cell. Raises
+    ``ValueError`` if the file is not a tag listing.
+    """
+    path = Path(path)
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        reader = csv.reader(f)
+        try:
+            header = next(reader)
+        except StopIteration:
+            raise ValueError("Empty file - not a Tag Lister export.")
+        cols = {h.strip().lower(): i for i, h in enumerate(header)}
+        if not all(c in cols for c in _SNAPSHOT_HEADER):
+            raise ValueError("Not a Tag Lister export (expected tag, vr, "
+                             "keyword, value columns).")
+        ti, vi, ki, li = (cols["tag"], cols["vr"], cols["keyword"],
+                          cols["value"])
+        out: dict = {}
+        for row in reader:
+            if len(row) <= max(ti, vi, ki, li):
+                continue
+            m = _TOP_TAG_RE.match(csv_unsafe(row[ti]).strip())
+            if not m:
+                continue
+            key = (int(m.group(1), 16), int(m.group(2), 16))
+            out[key] = (csv_unsafe(row[ki]), csv_unsafe(row[li]),
+                        csv_unsafe(row[vi]))
+    if not out:
+        raise ValueError("No top-level tags found in the export.")
+    summ = SideSummary(label=path.stem, files=1, instances=1,
+                       note="Tag Lister snapshot")
+    return out, summ
 
 
 @dataclass
@@ -165,8 +240,21 @@ def diff_datasets(a, b, *, max_len: int = 200,
     """Tag-by-tag diff of two datasets, sorted by tag. ``conf_a``/``conf_b`` are
     optional per-tag IOD conformance code maps (int tag -> code) that sharpen the
     per-row validity bucket."""
+    return diff_maps(dataset_tags(a), dataset_tags(b), max_len=max_len,
+                     conf_a=conf_a, conf_b=conf_b)
+
+
+def diff_maps(ta: dict, tb: dict, *, max_len: int = 200,
+              conf_a: dict | None = None,
+              conf_b: dict | None = None) -> list[DiffRow]:
+    """Tag-by-tag diff of two normalised tag maps, sorted by tag. Each map is
+    ``{(group, element): (keyword, value, vr)}`` - as :func:`dataset_tags`
+    produces from a live dataset and :func:`read_tags_snapshot` produces from a
+    Tag Lister CSV export - so either source compares against the other.
+    ``conf_a``/``conf_b`` are optional per-tag IOD conformance code maps
+    (int tag -> code) that sharpen the per-row validity bucket; a snapshot side
+    simply passes an empty map (no live dataset to run conformance against)."""
     conf_a, conf_b = conf_a or {}, conf_b or {}
-    ta, tb = dataset_tags(a), dataset_tags(b)
     rows: list[DiffRow] = []
     for key in sorted(set(ta) | set(tb)):
         g, e = key

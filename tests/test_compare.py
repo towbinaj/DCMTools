@@ -6,7 +6,9 @@ import csv
 
 from pydicom.uid import generate_uid
 
-from dcmtoolkit.tools import compare
+import pytest
+
+from dcmtoolkit.tools import compare, fileops
 from conftest import make_ct, save
 
 
@@ -110,3 +112,72 @@ def test_write_csv_escapes_every_cell(tmp_path):
     # no field in the file begins with a raw formula trigger
     for cell in body:
         assert not cell[:1] in ("=", "+", "-", "@")
+
+
+# --- Tag Lister snapshot: export a header, load it back as a compare side -----
+
+def test_tags_snapshot_roundtrips_into_compare(tmp_path):
+    # A Tag Lister CSV export of a file, loaded back as a snapshot, must diff
+    # identical against that same file (so "export then compare" is faithful).
+    src = tmp_path / "a.dcm"
+    save(make_ct(PatientName="DOE^JANE", StudyDescription="CT HEAD"), src)
+    out = tmp_path / "a_tags.csv"
+    compare.write_tags_csv(fileops.list_tags(src, max_value_len=None), out)
+
+    snap, summ = compare.read_tags_snapshot(out)
+    assert summ.note == "Tag Lister snapshot" and summ.instances == 1
+    assert snap[(0x0010, 0x0010)][0] == "PatientName"
+    assert snap[(0x0010, 0x0010)][1] == "DOE^JANE"
+
+    live = compare.dataset_tags(compare.read_one(src))
+    rows = compare.diff_maps(snap, live)
+    assert rows and all(r.status == "same" for r in rows)
+
+
+def test_tags_snapshot_detects_a_changed_value(tmp_path):
+    a = tmp_path / "a.dcm"
+    save(make_ct(PatientName="DOE^JANE"), a)
+    out = tmp_path / "a_tags.csv"
+    compare.write_tags_csv(fileops.list_tags(a, max_value_len=None), out)
+    snap, _ = compare.read_tags_snapshot(out)
+
+    other = compare.dataset_tags(make_ct(PatientName="DOE^JOHN"))
+    rows = {r.keyword: r for r in compare.diff_maps(snap, other) if r.keyword}
+    assert rows["PatientName"].status == "different"
+
+
+def test_tags_snapshot_strips_formula_guard(tmp_path):
+    # A value that begins with a formula trigger is guarded on write (apostrophe)
+    # and must come back byte-for-byte on read, so it still compares equal.
+    rows = [fileops.TagRow(tag="(0008,103E)", keyword="SeriesDescription",
+                           vr="LO", value="=SUM(A1)")]
+    out = tmp_path / "s.csv"
+    compare.write_tags_csv(rows, out)
+    assert out.read_text(encoding="utf-8").splitlines()[1].count("'=SUM") == 1
+
+    snap, _ = compare.read_tags_snapshot(out)
+    assert snap[(0x0008, 0x103E)][1] == "=SUM(A1)"
+
+
+def test_read_tags_snapshot_rejects_non_export(tmp_path):
+    bad = tmp_path / "notes.csv"
+    bad.write_text("foo,bar\n1,2\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        compare.read_tags_snapshot(bad)
+
+
+def test_read_tags_snapshot_ignores_sequence_item_rows(tmp_path):
+    # Only exact top-level (gggg,eeee) rows are kept; indented sequence-item
+    # rows (as Tag Lister writes them) are skipped.
+    rows = [
+        fileops.TagRow(tag="(0040,0275)", keyword="RequestAttributesSequence",
+                       vr="SQ", value="<sequence, 1 item(s)>"),
+        fileops.TagRow(tag="  item0 (0040,0009)", keyword="ScheduledProcedureStepID",
+                       vr="SH", value="STEP1"),
+        fileops.TagRow(tag="(0010,0020)", keyword="PatientID", vr="LO",
+                       value="MRN1"),
+    ]
+    out = tmp_path / "s.csv"
+    compare.write_tags_csv(rows, out)
+    snap, _ = compare.read_tags_snapshot(out)
+    assert set(snap) == {(0x0040, 0x0275), (0x0010, 0x0020)}

@@ -217,7 +217,10 @@ class TagRow:
     value: str
 
 
-def list_tags(path: Path, max_value_len: int = 120) -> list[TagRow]:
+def list_tags(path: Path, max_value_len: int | None = 120) -> list[TagRow]:
+    """List the header elements of a DICOM file. Values are clipped to
+    ``max_value_len`` for on-screen display; pass ``None`` (or 0) to keep them
+    whole - used when exporting a faithful snapshot for Tag Compare."""
     ds = dcmread(str(path), force=True, stop_before_pixels=True)
     rows: list[TagRow] = []
 
@@ -231,7 +234,7 @@ def list_tags(path: Path, max_value_len: int = 120) -> list[TagRow]:
                     walk(item, prefix=f"{prefix}  item{i} ")
             else:
                 val = str(elem.value)
-                if len(val) > max_value_len:
+                if max_value_len and len(val) > max_value_len:
                     val = val[:max_value_len] + "..."
                 rows.append(TagRow(tag_str, elem.keyword or "",
                                    elem.VR or "", val))

@@ -17,6 +17,19 @@ def _dcm_bytes(**over) -> bytes:
     return buf.getvalue()
 
 
+def test_list_tags_truncates_for_display_but_not_when_disabled(tmp_path):
+    # A long value is clipped (with an ellipsis) for the on-screen listing, but
+    # max_value_len=None keeps it whole for a faithful export snapshot.
+    long = "X" * 400
+    p = tmp_path / "a.dcm"
+    save(make_ct(extra={"ImageComments": long}), p)
+    clipped = {r.keyword: r.value for r in fileops.list_tags(p, max_value_len=120)}
+    whole = {r.keyword: r.value for r in fileops.list_tags(p, max_value_len=None)}
+    assert clipped["ImageComments"].endswith("...")
+    assert len(clipped["ImageComments"]) == 123
+    assert whole["ImageComments"] == long
+
+
 def test_find_dicom_files_recurses(tmp_path):
     (tmp_path / "a").mkdir()
     save(make_ct(), tmp_path / "a" / "1.dcm")

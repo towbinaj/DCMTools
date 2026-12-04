@@ -28,7 +28,8 @@ _STATUS = {"different": "DIFF", "only_a": "A only", "only_b": "B only",
 class ComparePanel(ToolPanel):
     title = "Tag Compare"
     description = ("Compare the DICOM tags of two images, two series, or two "
-                  "studies and see what differs.")
+                  "studies and see what differs. In Images mode either side "
+                  "may instead be a Tag Lister CSV export (a saved header).")
 
     def build(self) -> None:
         self._paths = {"a": [], "b": []}
@@ -148,7 +149,9 @@ class ComparePanel(ToolPanel):
     def _choose(self, side: str) -> None:
         if self._mode() == "images":
             p = filedialog.askopenfilename(
-                filetypes=[("DICOM", "*.dcm *.dic *.ima"), ("All files", "*.*")])
+                filetypes=[("DICOM or Tag Lister CSV",
+                            "*.dcm *.dic *.ima *.csv"),
+                           ("All files", "*.*")])
             paths = [p] if p else []
         else:
             d = filedialog.askdirectory(
@@ -189,12 +192,17 @@ class ComparePanel(ToolPanel):
 
     # -- compare ---------------------------------------------------------
     def _resolve(self, side: str):
-        """(dataset, SideSummary) for a side, read on the UI thread."""
+        """(payload, SideSummary) for a side, read on the UI thread. ``payload``
+        is a pydicom Dataset, or a ``{(g,e): (keyword, value, vr)}`` tag map when
+        the side is a Tag Lister CSV export (Images mode only)."""
         mode = self._mode()
         paths = self._paths[side]
         if not paths:
             raise ValueError(f"Choose {side.upper()} first.")
         if mode == "images":
+            if str(paths[0]).lower().endswith(".csv"):
+                # A saved Tag Lister header stands in for a live object.
+                return compare.read_tags_snapshot(paths[0])
             ds = compare.read_one(paths[0])
             return ds, compare.SideSummary(label=side.upper(), instances=1,
                                            series=1, studies=1)
@@ -210,25 +218,34 @@ class ComparePanel(ToolPanel):
 
     def _run(self) -> None:
         try:
-            da, sa = self._resolve("a")
-            db, sb = self._resolve("b")
+            pa, sa = self._resolve("a")
+            pb, sb = self._resolve("b")
         except ValueError as exc:
             self._set_out(str(exc))
             return
         self.cmp_btn.configure(state="disabled")
         self._set_out("Comparing...")
 
-        def work():
-            # IOD conformance on each side sharpens the per-row validity (so the
-            # "Not in IOD" filter works); best-effort - skip if unavailable.
-            ca = cb = {}
+        def prep(payload):
+            """A side -> (tag_map, conf_map). A snapshot (dict) is already a tag
+            map and has no live dataset to run IOD conformance against; a dataset
+            is normalised and (best-effort) conformance-checked."""
+            if isinstance(payload, dict):
+                return payload, {}
+            conf = {}
             try:
                 if conformance.available():
-                    ca = conformance.conformance_issues(da)[0]
-                    cb = conformance.conformance_issues(db)[0]
+                    conf = conformance.conformance_issues(payload)[0]
             except Exception:  # noqa: BLE001
-                ca = cb = {}
-            return compare.diff_datasets(da, db, conf_a=ca, conf_b=cb), sa, sb
+                conf = {}
+            return compare.dataset_tags(payload), conf
+
+        def work():
+            # IOD conformance on each live side sharpens the per-row validity (so
+            # the "Not in IOD" filter works); best-effort - skip if unavailable.
+            ma, ca = prep(pa)
+            mb, cb = prep(pb)
+            return compare.diff_maps(ma, mb, conf_a=ca, conf_b=cb), sa, sb
 
         def done(result):
             self._diff, self._summ["a"], self._summ["b"] = result

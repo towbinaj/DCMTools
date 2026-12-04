@@ -9,6 +9,7 @@ import customtkinter as ctk
 
 from .. import config
 from ..tools import fileops
+from ..tools import compare
 from ..tools import dicomdir
 from ..tools import dicomtags
 from ..tools import enhanced
@@ -60,6 +61,12 @@ class TagListPanel(ToolPanel):
         self.drop_hint.pack(side="left", padx=8)
         ctk.CTkButton(bar, text="Clear", width=70, command=self._clear).pack(
             side="right", padx=6, pady=8)
+        # Export the loaded header as a formula-safe CSV that Tag Compare can
+        # load as one side (Images mode) - saved snapshots can be diffed later
+        # without needing both DICOM files to hand.
+        self.export_btn = ctk.CTkButton(
+            bar, text="Export tags...", width=120, command=self._export)
+        self.export_btn.pack(side="right", padx=2, pady=8)
         # Build a media file-set (DICOMDIR) from the loaded folder(s) - handy
         # for importing a PACS export into a VNA / workstation as DICOM media.
         self.dicomdir_btn = ctk.CTkButton(
@@ -257,6 +264,45 @@ class TagListPanel(ToolPanel):
             self.path_lbl.configure(text="")
             self.dicomdir_btn.configure(state="normal")
             self.log.set_text(f"[ERROR] {exc}")
+
+        run_threaded(self, work, done, err)
+
+    def _export(self) -> None:
+        """Export the loaded header to CSV (tag, VR, keyword, value). The whole
+        header is written, untruncated - the on-screen search / class / status
+        filters only affect the view, not the export - so the file is a faithful
+        snapshot. Tag Compare's Images mode can load it as one side."""
+        if not self._path or not self._rows:
+            messagebox.showinfo("Tag Lister", "Load a DICOM file first.",
+                                parent=self)
+            return
+        out = filedialog.asksaveasfilename(
+            title="Export tag listing", defaultextension=".csv",
+            filetypes=[("CSV", "*.csv")],
+            initialfile=f"{Path(self._path).stem}_tags.csv")
+        if not out:
+            return
+
+        def work():
+            # Re-read untruncated: the on-screen list clips long values, but a
+            # snapshot meant for comparison must carry the whole value.
+            rows = fileops.list_tags(self._path, max_value_len=None)
+            compare.write_tags_csv(rows, out)
+            return len(rows)
+
+        def done(n):
+            # Count only - no tag values - in the audit log (values may be PHI).
+            if self.log._logger:
+                self.log._logger.info(
+                    "Tag Lister: exported %d element(s) to %s", n,
+                    Path(out).name)
+            messagebox.showinfo("Tag Lister",
+                                f"Exported {n} element(s) to:\n{out}",
+                                parent=self)
+
+        def err(exc, tb):
+            messagebox.showerror("Tag Lister", f"Export failed:\n{exc}",
+                                 parent=self)
 
         run_threaded(self, work, done, err)
 
