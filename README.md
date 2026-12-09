@@ -137,7 +137,9 @@ The legacy anonymize-by-file / morph / top-left pixel-blanking options remain.
 
 It can also **shift dates** (DOB → 1900-01-01 with age preserved) and run as a
 **pipeline** — tick *Then C-STORE output to:* to push the de-identified copies
-straight to a PACS/VNA after processing. See the
+straight to a PACS/VNA after processing. When a run finishes, **↺ De-identify
+another** clears the queue and jumps back to step 1 for the next study, keeping
+your options and output folder (no need to restart the app). See the
 **[de-identification & anonymization how-to](docs/anonymization-guide.md)** for
 profiles, tag selection, date shifting, morphing, and the pipeline.
 

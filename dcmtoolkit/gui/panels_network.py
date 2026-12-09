@@ -434,7 +434,7 @@ class SendPanel(ToolPanel):
         try:
             workers = int(self.workers.get())
         except ValueError:
-            workers = 4
+            workers = 8
         # Persist the chosen parallelism.
         if self.app.settings.send_workers != workers:
             self.app.settings.send_workers = workers

@@ -57,8 +57,11 @@ class Settings:
     ui_scale: float = 1.15  # global widget/font scale for readability
     window_geometry: str = ""  # remembered "WxH+X+Y" across sessions
     last_tool: str = ""  # remembered last-selected tool panel
-    send_workers: int = 4  # parallel C-STORE associations for Send
-    file_workers: int = 4  # parallel workers for local file tools
+    send_workers: int = 8  # parallel C-STORE associations for Send
+    file_workers: int = 8  # parallel workers for local file tools
+    # One-time flag: bump installs still on the old default (4) up to 8 once.
+    # Must default False so configs saved before this field existed migrate.
+    workers_migrated: bool = False
     # Store Receiver defaults
     scp_aetitle: str = "STORESCP"
     scp_port: int = 104
@@ -91,6 +94,19 @@ def load_settings() -> Settings:
             s = Settings.from_dict(json.loads(p.read_text(encoding="utf-8")))
             for f in _SETTINGS_PATH_FIELDS:
                 setattr(s, f, _resolve_path(getattr(s, f)))
+            # One-time bump of the old default parallelism (4 -> 8). Only
+            # touches values still at the previous default and runs once, so a
+            # deliberate choice made afterwards sticks.
+            if not s.workers_migrated:
+                if s.send_workers == 4:
+                    s.send_workers = 8
+                if s.file_workers == 4:
+                    s.file_workers = 8
+                s.workers_migrated = True
+                try:
+                    save_settings(s)
+                except OSError:
+                    pass
             return s
         except (json.JSONDecodeError, OSError, TypeError):
             pass

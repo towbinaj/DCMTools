@@ -493,7 +493,7 @@ class _DropSourceMixin:
         try:
             w = int(self.workers.get())
         except (ValueError, AttributeError):
-            w = 4
+            w = 8
         if self.app.settings.file_workers != w:
             self.app.settings.file_workers = w
             config.save_settings(self.app.settings)
@@ -1185,6 +1185,12 @@ class DeidentifyPanel(_DropSourceMixin, ToolPanel):
                                         state="disabled", fg_color="#a33",
                                         hover_color="#c44")
         self.cancel_btn.pack(side="left")
+        # Start over on the next study without closing the app: clear the
+        # queue and jump back to step 1, keeping the options + output folder.
+        self.reset_btn = ctk.CTkButton(
+            ctlbar, text="↺ De-identify another", command=self._reset,
+            width=170, fg_color="gray40", hover_color="gray30")
+        self.reset_btn.pack(side="left", padx=PAD)
         self._workers_control(ctlbar)
 
         self.runner = BatchRunner(self, verb="written")
@@ -1209,6 +1215,20 @@ class DeidentifyPanel(_DropSourceMixin, ToolPanel):
 
     def _cancel(self):
         self.runner.cancel()
+
+    def _reset(self) -> None:
+        """Clear the file queue and return to step 1, ready for the next
+        study, without restarting the app. Keeps the configured options and
+        output folder so repeat de-identifications don't need reconfiguring."""
+        if self.runner.is_running:
+            self.log.write("A run is in progress - cancel it first.")
+            return
+        self.files = []
+        self.base_dir = None
+        self._update_count()
+        self.log.clear()
+        self.runner.reset()
+        self.wiz.show(0)
 
     def _add_files(self):
         chosen = filedialog.askopenfilenames(

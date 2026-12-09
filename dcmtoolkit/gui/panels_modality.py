@@ -349,7 +349,7 @@ class ModalitySCUPanel(ToolPanel):
         try:
             workers = int(self.workers.get())
         except ValueError:
-            workers = 4
+            workers = 8
         if self.app.settings.send_workers != workers:
             self.app.settings.send_workers = workers
             config.save_settings(self.app.settings)

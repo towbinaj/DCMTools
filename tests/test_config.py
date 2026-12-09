@@ -58,3 +58,40 @@ def test_settings_paths_round_trip_relative(tmp_path, monkeypatch):
     assert raw["tls_ca_file"] == "ca/root.pem"
     back = config.load_settings()
     assert Path(back.scp_save_folder) == data / "incoming"
+
+
+def test_worker_defaults_are_eight():
+    s = config.Settings()
+    assert s.send_workers == 8 and s.file_workers == 8
+
+
+def test_old_default_workers_bump_to_eight_once(tmp_path, monkeypatch):
+    monkeypatch.setenv("DCMTOOLKIT_DATA", str(tmp_path))
+    # A config written before this field existed: old default 4, no flag.
+    config.paths.config_path().write_text(
+        json.dumps({"send_workers": 4, "file_workers": 4}), encoding="utf-8")
+    s = config.load_settings()
+    assert s.send_workers == 8 and s.file_workers == 8
+    assert s.workers_migrated
+    # Persisted, so the bump is a one-time event.
+    raw = json.loads(config.paths.config_path().read_text(encoding="utf-8"))
+    assert raw["send_workers"] == 8 and raw["workers_migrated"] is True
+
+
+def test_deliberate_worker_choice_is_preserved(tmp_path, monkeypatch):
+    monkeypatch.setenv("DCMTOOLKIT_DATA", str(tmp_path))
+    # Non-default values are never touched by the migration.
+    config.paths.config_path().write_text(
+        json.dumps({"send_workers": 2, "file_workers": 6}), encoding="utf-8")
+    s = config.load_settings()
+    assert s.send_workers == 2 and s.file_workers == 6
+
+
+def test_worker_choice_sticks_after_migration(tmp_path, monkeypatch):
+    monkeypatch.setenv("DCMTOOLKIT_DATA", str(tmp_path))
+    # Once migrated, even a value of 4 is a deliberate choice and stays.
+    config.paths.config_path().write_text(
+        json.dumps({"send_workers": 4, "file_workers": 4,
+                    "workers_migrated": True}), encoding="utf-8")
+    s = config.load_settings()
+    assert s.send_workers == 4 and s.file_workers == 4

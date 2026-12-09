@@ -107,6 +107,24 @@ class BatchRunner:
         self.cancelled = True
         self.panel.log.write("Cancelling (finishing current file)...")
 
+    @property
+    def is_running(self) -> bool:
+        """True while a batch is active (started and not yet finalized)."""
+        return bool(self._stats) and not self._stats.get("done")
+
+    def reset(self) -> None:
+        """Return the display to Idle (e.g. the panel is starting over)."""
+        self._stats = None
+        self.cancelled = False
+        self.progress.set(0)
+        self.status_lbl.configure(text="Idle.")
+        self.detail_lbl.configure(text="")
+        self.summary_lbl.configure(text="")
+        for w in self.results.winfo_children():
+            w.destroy()
+        self._result_rows = {}
+        self.save_btn.configure(state="disabled")
+
     def failed_paths(self) -> list[Path]:
         return list(self._failed_paths)
 
