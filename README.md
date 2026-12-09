@@ -101,7 +101,10 @@ value, empty-required, or not-allowed) · **⚠** present but not in the IOD
 (`TagUnexpected`) · **·** not evaluated. Tick **Check IOD conformance** to drive
 the icons from the codes above and list any missing required tags. Both the Tag
 Lister and Tag Compare have multi-select **status filters** to show only rows of
-a given validity (valid / error / not-in-IOD / NA).
+a given validity (valid / error / not-in-IOD / NA). Tick **⚑ Flag PHI** to add a
+column marking which tags carry patient identity — **●** direct identifier ·
+**◆** quasi / linkage · **?** review — using the same PS3.15-grounded rules as
+the PHI Check tool, so you can spot identity inline without switching tabs.
 
 ## OHIF viewer
 

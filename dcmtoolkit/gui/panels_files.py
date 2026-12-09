@@ -13,6 +13,7 @@ from ..tools import compare
 from ..tools import dicomdir
 from ..tools import dicomtags
 from ..tools import enhanced
+from ..tools import phi
 from ..tools import tagclass
 from ..tools import conformance
 from ..tools import validity
@@ -140,6 +141,11 @@ class TagListPanel(ToolPanel):
             cb.select()
             cb.pack(side="left", padx=4)
             self.status_vars[key] = cb
+        # Flag which tags carry patient identity, inline, without leaving the
+        # lister (same PS3.15-grounded rules + icons as the PHI Check tool).
+        self.phi_chk = ctk.CTkCheckBox(valbar, text="⚑ Flag PHI",
+                                       command=self._render)
+        self.phi_chk.pack(side="right", padx=PAD)
 
     def _set_all_classes(self, on: bool) -> None:
         for v in self.class_vars.values():
@@ -198,6 +204,7 @@ class TagListPanel(ToolPanel):
             v.select()
         for v in self.status_vars.values():
             v.select()
+        self.phi_chk.deselect()
         self.match_lbl.configure(text="")
         self.path_lbl.configure(text="")
 
@@ -346,6 +353,16 @@ class TagListPanel(ToolPanel):
             code = self._conf[0].get(key)
         return validity.status(row.vr, row.value, code)
 
+    def _row_phi(self, row) -> str:
+        """PHI category (phi.classify) for a row, or CLEAR if the tag string
+        can't be parsed into a (group, element)."""
+        m = tagclass._TAG_RE.search(row.tag or "")
+        if not m:
+            return phi.CLEAR
+        cat, _reason = phi.classify(int(m.group(1), 16), int(m.group(2), 16),
+                                    row.vr, row.keyword)
+        return cat
+
     def _render(self) -> None:
         """Render the loaded tags, filtered by the search terms (all must match
         somewhere in a row) AND the selected classes. Written WITHOUT mirroring
@@ -373,9 +390,9 @@ class TagListPanel(ToolPanel):
                               + (" ..." if len(_missing) > 12 else ""))
             if header:
                 header.append("")
-        lines = header + [
-            f"{'St':<3}{'Class':<13}{'Tag':<24}{'VR':<4}{'Keyword':<28}Value",
-            "-" * 100]
+        phi_on = bool(self.phi_chk.get())
+        phi_counts = {phi.IDENTITY: 0, phi.QUASI: 0, phi.POSSIBLE: 0}
+        body = []
         shown = 0
         for r in self._rows:
             cls = tagclass.classify_tag_str(r.tag)
@@ -386,9 +403,30 @@ class TagListPanel(ToolPanel):
                 continue
             hay = f"{r.tag} {r.vr} {r.keyword} {r.value} {cls}".lower()
             if all(t in hay for t in terms):
-                lines.append(f"{validity.ICONS[st]:<3}{cls:<13}{r.tag:<24}"
-                             f"{r.vr:<4}{r.keyword:<28}{r.value}")
+                line = f"{validity.ICONS[st]:<3}"
+                if phi_on:
+                    cat = self._row_phi(r)
+                    if cat in phi_counts:
+                        phi_counts[cat] += 1
+                    # blank for CLEAR so the PHI tags are the ones that pop
+                    line += f"{(phi.ICONS[cat] if cat in phi_counts else ''):<4}"
+                line += (f"{cls:<13}{r.tag:<24}{r.vr:<4}"
+                         f"{r.keyword:<28}{r.value}")
+                body.append(line)
                 shown += 1
+        cols = (f"{'St':<3}" + (f"{'PHI':<4}" if phi_on else "")
+                + f"{'Class':<13}{'Tag':<24}{'VR':<4}{'Keyword':<28}Value")
+        if phi_on:
+            flagged = sum(phi_counts.values())
+            header.append(
+                "[PHI]  ● direct identifier   ◆ quasi / linkage   ? review"
+                "   (same rules as the PHI Check tool)")
+            header.append(
+                f"       {phi_counts[phi.IDENTITY]} direct, "
+                f"{phi_counts[phi.QUASI]} quasi, {phi_counts[phi.POSSIBLE]} "
+                f"review  —  {flagged} of {shown} shown tag(s) flagged")
+            header.append("")
+        lines = header + [cols, "-" * 100] + body
         self.log.set_text("\n".join(lines))
         total = len(self._rows)
         self.match_lbl.configure(
