@@ -18,15 +18,22 @@ from ..tools.compare import csv_safe
 from .base import ToolPanel
 from .panels_files import _DropSourceMixin
 from .theme import MUTED
-from .widgets import run_threaded, PAD
+from .widgets import LogBox, run_threaded, PAD
 
-_CAT_COLOR = {
-    phi.IDENTITY: "#d9695f",   # red  - direct identifier
+# Per-category row colour for the results table (single hex - used for tk text
+# tags, so no light/dark tuple).
+_ROW_COLOR = {
+    phi.IDENTITY: "#d9695f",   # red   - direct identifier
     phi.QUASI: "#d9a441",      # amber - quasi / linkage
-    phi.POSSIBLE: "#7b8ce0",   # blue - review
-    phi.CLEAR: MUTED,
+    phi.POSSIBLE: "#7b8ce0",   # blue  - review
+    phi.CLEAR: "#8a8a8a",      # grey  - no identity expected
 }
 _FILTERS = ["PHI + risk", "All"] + [phi.LABELS[c] for c in phi.CATEGORIES]
+
+# Column widths for the monospace results table (field / value, like the Tag
+# Lister). Value is clipped to keep columns aligned; the full value is in the
+# CSV export.
+_W_TAG, _W_VR, _W_KW, _W_VAL = 13, 4, 30, 30
 
 
 class PhiCheckPanel(_DropSourceMixin, ToolPanel):
@@ -91,10 +98,16 @@ class PhiCheckPanel(_DropSourceMixin, ToolPanel):
                                     text_color=MUTED)
         self.summary.grid(row=3, column=0, sticky="w", padx=PAD)
 
-        self.results = ctk.CTkScrollableFrame(self.body, label_text="Tags")
+        # Findings render as an aligned monospace table (field / value, like the
+        # Tag Lister) in a read-only box. set_text never mirrors to the central
+        # log file, so tag values (PHI) stay on screen only. wrap="none" keeps
+        # the columns aligned; each row is coloured by category.
+        self.results = LogBox(self.body)
+        self.results.configure(wrap="none")
         self.results.grid(row=4, column=0, sticky="nsew", padx=PAD,
                           pady=(2, PAD))
-        self.results.grid_columnconfigure(0, weight=1)
+        for cat, col in _ROW_COLOR.items():
+            self.results.tag_config(cat, foreground=col)
 
     _LEGEND = (
         "PHI Check categories (worst first):\n"
@@ -134,8 +147,7 @@ class PhiCheckPanel(_DropSourceMixin, ToolPanel):
         self._report = None
         self._scanned = False
         self.log.clear()
-        for w in self.results.winfo_children():
-            w.destroy()
+        self.results.set_text("")
         self.summary.configure(text="")
         self.export_btn.configure(state="disabled")
         self.pbar.set(0)
@@ -153,8 +165,7 @@ class PhiCheckPanel(_DropSourceMixin, ToolPanel):
             self.log.write("Add a study folder first.")
             return
         self._cancel = False
-        for w in self.results.winfo_children():
-            w.destroy()
+        self.results.set_text("")
         self.summary.configure(text="")
         self.export_btn.configure(state="disabled")
         self.btn.configure(state="disabled")
@@ -241,10 +252,14 @@ class PhiCheckPanel(_DropSourceMixin, ToolPanel):
                 return [f for f in findings if f.category == cat]
         return findings
 
+    @staticmethod
+    def _clip(s: str, n: int) -> str:
+        s = s or ""
+        return s if len(s) <= n else s[:n - 1] + "…"
+
     def _render(self):
-        for w in self.results.winfo_children():
-            w.destroy()
         if not self._report:
+            self.results.set_text("")
             return
         c = self._report.counts()
         burned = (f"   burned-in: {self._report.burned_in}"
@@ -255,39 +270,40 @@ class PhiCheckPanel(_DropSourceMixin, ToolPanel):
 
         shown = self._shown()
         if not shown:
-            ctk.CTkLabel(self.results, text="Nothing in this view.",
-                         text_color=MUTED).grid(sticky="w", padx=4, pady=4)
+            self.results.set_text("Nothing in this view.")
             return
+
         mask = bool(self.mask.get())
-        limit = 600
+        limit = 5000
+        header = (f"{'':<3}{'Tag':<{_W_TAG}}{'VR':<{_W_VR}}"
+                  f"{'Keyword':<{_W_KW}}{'Value':<{_W_VAL}}Why")
+        lines = [header, "-" * (3 + _W_TAG + _W_VR + _W_KW + _W_VAL + 40)]
+        cats = []
         for f in shown[:limit]:
-            row = ctk.CTkFrame(self.results, fg_color="transparent")
-            row.grid(sticky="ew", pady=1)
-            row.grid_columnconfigure(0, weight=1)
             icon = phi.ICONS[f.category]
-            head = f"{icon} {f.tag}  {f.keyword or '(private)'}  [{f.vr}]"
-            ctk.CTkLabel(row, text=head, anchor="w",
-                         text_color=_CAT_COLOR.get(f.category, MUTED),
-                         font=ctk.CTkFont(weight="bold")).grid(
-                row=0, column=0, sticky="w")
-            meta = f.reason
-            if f.nested:
-                meta += "  (in sequence)"
+            kw = f.keyword or "(private)"
             if f.has_value:
-                val = "•••" if mask else f.sample
-                extra = (f"  [{f.distinct} distinct in {f.instances} obj]"
-                         if f.distinct > 1 else "")
-                meta += f"  →  {val}{extra}"
+                val = "•••" if mask else (f.sample or "")
             else:
-                meta += "  (present but empty)"
-            ctk.CTkLabel(row, text=f"      {meta}", anchor="w",
-                         text_color=MUTED, justify="left").grid(
-                row=1, column=0, sticky="w")
+                val = "(empty)"
+            why = f.reason + ("  (in sequence)" if f.nested else "")
+            if f.distinct > 1:
+                why += f"  [{f.distinct} distinct / {f.instances} obj]"
+            lines.append(
+                f"{icon:<3}{self._clip(f.tag, _W_TAG - 1):<{_W_TAG}}"
+                f"{self._clip(f.vr, _W_VR - 1):<{_W_VR}}"
+                f"{self._clip(kw, _W_KW - 1):<{_W_KW}}"
+                f"{self._clip(val, _W_VAL - 1):<{_W_VAL}}{why}")
+            cats.append(f.category)
         if len(shown) > limit:
-            ctk.CTkLabel(self.results,
-                         text=f"... and {len(shown) - limit:,} more "
-                              "(Export CSV for the full list).",
-                         text_color=MUTED).grid(sticky="w", padx=4, pady=4)
+            lines.append("")
+            lines.append(f"... and {len(shown) - limit:,} more "
+                         "(Export CSV for the full list).")
+        self.results.set_text("\n".join(lines))
+        # Colour each data row by category (data starts after header + rule).
+        for k, cat in enumerate(cats):
+            ln = 3 + k
+            self.results.tag_add(cat, f"{ln}.0", f"{ln}.end")
 
     def _export(self):
         if not self._report or not self._report.findings:
