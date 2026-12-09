@@ -22,6 +22,7 @@ from .panels_files import (TagListPanel, ModifyPanel, SplitPanel, DumpPanel,
                            DeidentifyPanel, EnhancedPanel, DicomDirPanel)
 from .panels_preview import PreviewPanel
 from .panels_compare import ComparePanel
+from .panels_phi import PhiCheckPanel
 from .panels_edit import PatientEditPanel, StudyEditPanel, SeriesEditPanel
 from .panels_modality import ModalitySCUPanel
 from .panels_worklistmorph import WorklistMorphPanel
@@ -43,7 +44,8 @@ except Exception:  # noqa: BLE001
 NAV_GROUPS = [
     ("Network", [EchoPanel, EchoAllPanel, SendPanel, QueryMovePanel,
                  RetrievePanel, StorageCommitPanel]),
-    ("Files", [TagListPanel, ComparePanel, PreviewPanel, ModifyPanel,
+    ("Files", [TagListPanel, ComparePanel, PhiCheckPanel, PreviewPanel,
+               ModifyPanel,
                SplitPanel, EnhancedPanel, DumpPanel, DicomDirPanel,
                DeidentifyPanel, QAPanel]),
     ("Edit demographics", [PatientEditPanel, StudyEditPanel, SeriesEditPanel]),
