@@ -141,11 +141,25 @@ class TagListPanel(ToolPanel):
             cb.select()
             cb.pack(side="left", padx=4)
             self.status_vars[key] = cb
-        # Flag which tags carry patient identity, inline, without leaving the
-        # lister (same PS3.15-grounded rules + icons as the PHI Check tool).
-        self.phi_chk = ctk.CTkCheckBox(valbar, text="⚑ Flag PHI",
+
+        # PHI flagging, on its own row below the validity row: mark which tags
+        # carry patient identity, with per-type choices (direct identifier /
+        # quasi / review). Same PS3.15-grounded rules + icons as the PHI Check
+        # tool. When on, the list is filtered to the selected PHI types.
+        phibar = ctk.CTkFrame(self.body, fg_color="transparent")
+        phibar.grid(row=4, column=0, sticky="ew", padx=PAD, pady=(2, 0))
+        self.phi_chk = ctk.CTkCheckBox(phibar, text="⚑ Flag PHI",
                                        command=self._render)
-        self.phi_chk.pack(side="right", padx=PAD)
+        self.phi_chk.pack(side="left", padx=(0, PAD))
+        ctk.CTkLabel(phibar, text="type:").pack(side="left")
+        self.phi_type_vars = {}
+        for cat in (phi.IDENTITY, phi.QUASI, phi.POSSIBLE):
+            cb = ctk.CTkCheckBox(
+                phibar, width=20, command=self._render,
+                text=f"{phi.ICONS[cat]} {phi.LABELS[cat]}")
+            cb.select()
+            cb.pack(side="left", padx=4)
+            self.phi_type_vars[cat] = cb
 
     def _set_all_classes(self, on: bool) -> None:
         for v in self.class_vars.values():
@@ -205,6 +219,8 @@ class TagListPanel(ToolPanel):
         for v in self.status_vars.values():
             v.select()
         self.phi_chk.deselect()
+        for v in self.phi_type_vars.values():
+            v.select()
         self.match_lbl.configure(text="")
         self.path_lbl.configure(text="")
 
@@ -391,6 +407,10 @@ class TagListPanel(ToolPanel):
             if header:
                 header.append("")
         phi_on = bool(self.phi_chk.get())
+        # When flagging PHI, the list is filtered to the selected PHI types
+        # (direct identifier / quasi / review); non-PHI (clear) tags drop out.
+        sel_phi = ({c for c, v in self.phi_type_vars.items() if v.get()}
+                   if phi_on else set())
         phi_counts = {phi.IDENTITY: 0, phi.QUASI: 0, phi.POSSIBLE: 0}
         body = []
         shown = 0
@@ -402,36 +422,41 @@ class TagListPanel(ToolPanel):
             if st not in sel_status:
                 continue
             hay = f"{r.tag} {r.vr} {r.keyword} {r.value} {cls}".lower()
-            if all(t in hay for t in terms):
-                line = f"{validity.ICONS[st]:<3}"
-                if phi_on:
-                    cat = self._row_phi(r)
-                    if cat in phi_counts:
-                        phi_counts[cat] += 1
-                    # blank for CLEAR so the PHI tags are the ones that pop
-                    line += f"{(phi.ICONS[cat] if cat in phi_counts else ''):<4}"
-                line += (f"{cls:<13}{r.tag:<24}{r.vr:<4}"
-                         f"{r.keyword:<28}{r.value}")
-                body.append(line)
-                shown += 1
+            if not all(t in hay for t in terms):
+                continue
+            cat = None
+            if phi_on:
+                cat = self._row_phi(r)
+                if cat not in sel_phi:
+                    continue
+                phi_counts[cat] = phi_counts.get(cat, 0) + 1
+            line = f"{validity.ICONS[st]:<3}"
+            if phi_on:
+                line += f"{phi.ICONS[cat]:<4}"
+            line += (f"{cls:<13}{r.tag:<24}{r.vr:<4}"
+                     f"{r.keyword:<28}{r.value}")
+            body.append(line)
+            shown += 1
         cols = (f"{'St':<3}" + (f"{'PHI':<4}" if phi_on else "")
                 + f"{'Class':<13}{'Tag':<24}{'VR':<4}{'Keyword':<28}Value")
         if phi_on:
-            flagged = sum(phi_counts.values())
-            header.append(
-                "[PHI]  ● direct identifier   ◆ quasi / linkage   ? review"
-                "   (same rules as the PHI Check tool)")
+            legend = "   ".join(f"{phi.ICONS[c]} {phi.LABELS[c]}"
+                                for c in (phi.IDENTITY, phi.QUASI,
+                                          phi.POSSIBLE))
+            header.append(f"[PHI]  {legend}   (same rules as the PHI Check "
+                          "tool)")
             header.append(
                 f"       {phi_counts[phi.IDENTITY]} direct, "
                 f"{phi_counts[phi.QUASI]} quasi, {phi_counts[phi.POSSIBLE]} "
-                f"review  —  {flagged} of {shown} shown tag(s) flagged")
+                f"review  —  {shown} shown")
             header.append("")
         lines = header + [cols, "-" * 100] + body
         self.log.set_text("\n".join(lines))
         total = len(self._rows)
+        filtered = (bool(terms) or len(sel) < len(self.class_vars)
+                    or len(sel_status) < len(self.status_vars) or phi_on)
         self.match_lbl.configure(
-            text=(f"{shown} of {total}" if (terms or len(sel) < len(self.class_vars))
-                  else f"{total} element(s)"))
+            text=f"{shown} of {total}" if filtered else f"{total} element(s)")
 
 
 class _DropSourceMixin:

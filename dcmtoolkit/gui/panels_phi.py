@@ -108,13 +108,26 @@ class PhiCheckPanel(_DropSourceMixin, ToolPanel):
                           pady=(2, PAD))
         for cat, col in _ROW_COLOR.items():
             self.results.tag_config(cat, foreground=col)
+        # Enlarge the leading icon glyph so the category marks read clearly.
+        # Every line's first char gets the same bigger one-cell font, so the
+        # columns stay aligned. CTkTextbox.tag_config forbids 'font', so set it
+        # on the underlying tk Text; size tracks the widget scaling.
+        import tkinter.font as tkfont
+        from customtkinter import ScalingTracker
+        try:
+            ws = ScalingTracker.get_widget_scaling(self.results)
+        except Exception:  # noqa: BLE001
+            ws = 1.0
+        self._icon_font = tkfont.Font(family="Consolas",
+                                      size=max(1, round(14 * ws * 1.5)))
+        self.results._textbox.tag_config("bigicon", font=self._icon_font)
 
     _LEGEND = (
         "PHI Check categories (worst first):\n"
         "  ● identity  - a direct identifier: a Person Name, or an attribute\n"
         "               the PS3.15 Basic Profile keeps a value for (patient /\n"
         "               physician names, patient & other IDs, accession, DOB).\n"
-        "  ◆ quasi     - indirect / linkage: an instance UID the profile\n"
+        "  ♦ quasi     - indirect / linkage: an instance UID the profile\n"
         "               re-maps, or any date / time.\n"
         "  ?  possible  - review: removed-as-precaution attributes, private tags\n"
         "               (unknown content), overlay / curve planes (may carry\n"
@@ -300,7 +313,11 @@ class PhiCheckPanel(_DropSourceMixin, ToolPanel):
             lines.append(f"... and {len(shown) - limit:,} more "
                          "(Export CSV for the full list).")
         self.results.set_text("\n".join(lines))
-        # Colour each data row by category (data starts after header + rule).
+        # Enlarge the leading glyph on every line (one-cell font keeps columns
+        # aligned), then colour each data row by category (data starts after
+        # the header + rule).
+        for ln in range(1, len(lines) + 1):
+            self.results.tag_add("bigicon", f"{ln}.0", f"{ln}.1")
         for k, cat in enumerate(cats):
             ln = 3 + k
             self.results.tag_add(cat, f"{ln}.0", f"{ln}.end")

@@ -39,7 +39,10 @@ CLEAR = "clear"
 CATEGORIES = [IDENTITY, QUASI, POSSIBLE, CLEAR]
 LABELS = {IDENTITY: "Direct identifier", QUASI: "Quasi / linkage",
           POSSIBLE: "Possible - review", CLEAR: "No identity expected"}
-ICONS = {IDENTITY: "●", QUASI: "◆", POSSIBLE: "?", CLEAR: "·"}
+# One-cell monospace glyphs so every icon is the same width (U+25C6 ◆ is a
+# non-Consolas fallback 1.5 cells wide - it looked oversized and misaligned the
+# table; U+2666 ♦ is a real Consolas glyph, same width as ● / ? / ·).
+ICONS = {IDENTITY: "●", QUASI: "♦", POSSIBLE: "?", CLEAR: "·"}
 _RANK = {IDENTITY: 3, QUASI: 2, POSSIBLE: 1, CLEAR: 0}
 
 _DATE_VRS = {"DA", "DT", "TM"}
