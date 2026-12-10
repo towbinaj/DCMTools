@@ -88,6 +88,11 @@ class SortableTable(ctk.CTkFrame):
     def stretch_column(self, col_id: str, stretch: bool = True) -> None:
         self.tree.column(col_id, stretch=stretch)
 
+    def set_visible_columns(self, col_ids: list) -> None:
+        """Show only these columns (in order); the rest stay defined but
+        hidden. Pass the full list to show everything again."""
+        self.tree.configure(displaycolumns=col_ids)
+
     def tag_style(self, tag: str, *, foreground: str | None = None,
                   font=None) -> None:
         """Configure a row tag's colour (and optional font)."""

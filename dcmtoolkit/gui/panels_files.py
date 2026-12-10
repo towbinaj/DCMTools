@@ -21,6 +21,7 @@ from ..net import scu
 from ..store.processing import ReceiverConfig
 from .base import ToolPanel
 from .batch import BatchRunner
+from .table import SortableTable
 from .theme import MUTED
 from .widgets import (DestinationPicker, StepWizard, build_drop_zone,
                       run_threaded, PAD)
@@ -28,6 +29,18 @@ from .widgets import (DestinationPicker, StepWizard, build_drop_zone,
 
 def _split(text: str) -> list[str]:
     return [p.strip() for p in text.split("|") if p.strip()]
+
+
+# Tag Lister results table. "phi" is hidden unless Flag PHI is on.
+_TL_COLS = [
+    ("status", "St", 38, "str"),
+    ("phi", "PHI", 46, "str"),
+    ("cls", "Class", 110, "str"),
+    ("tag", "Tag", 150, "str"),
+    ("vr", "VR", 46, "str"),
+    ("keyword", "Keyword", 230, "str"),
+    ("value", "Value", 360, "str"),
+]
 
 
 def _folder_totals(files) -> dict:
@@ -161,6 +174,30 @@ class TagListPanel(ToolPanel):
             cb.pack(side="left", padx=4)
             self.phi_type_vars[cat] = cb
 
+        # Results: the shared sortable table. Tag values can be PHI, so they
+        # live only in this on-screen table - never mirrored to the log file.
+        self.summary = ctk.CTkLabel(self.body, text="", text_color=MUTED,
+                                    anchor="w", justify="left")
+        self.summary.grid(row=5, column=0, sticky="ew", padx=PAD, pady=(4, 0))
+        self.table = SortableTable(self.body, _TL_COLS, filter_box=False,
+                                   selection_bar=False, selectmode="none",
+                                   height=16)
+        self.table.stretch_column("value")
+        self.table.grid(row=6, column=0, sticky="nsew", padx=PAD, pady=(2, PAD))
+        for key, col in validity.COLORS.items():
+            if col:
+                self.table.tag_style(f"st_{key}", foreground=col)
+        for cat, col in phi.COLORS.items():
+            self.table.tag_style(f"phi_{cat}", foreground=col)
+        # Let the table (body) take most of the height; the log below keeps a
+        # smaller strip for DICOMDIR / status messages.
+        self.grid_rowconfigure(1, weight=3)
+        self.body.grid_configure(sticky="nsew")
+        self.body.grid_rowconfigure(6, weight=1)
+
+    def on_show(self) -> None:
+        self.table.restyle()
+
     def _set_all_classes(self, on: bool) -> None:
         for v in self.class_vars.values():
             v.select() if on else v.deselect()
@@ -221,6 +258,8 @@ class TagListPanel(ToolPanel):
         self.phi_chk.deselect()
         for v in self.phi_type_vars.values():
             v.select()
+        self.table.clear()
+        self.summary.configure(text="")
         self.match_lbl.configure(text="")
         self.path_lbl.configure(text="")
 
@@ -380,41 +419,24 @@ class TagListPanel(ToolPanel):
         return cat
 
     def _render(self) -> None:
-        """Render the loaded tags, filtered by the search terms (all must match
-        somewhere in a row) AND the selected classes. Written WITHOUT mirroring
-        to the central log file (tag values may be PHI)."""
+        """Populate the results table, filtered by the search terms (all must
+        match somewhere in a row) AND the selected classes / statuses / PHI
+        types. Tag values live only in this table - never in the log file."""
         terms = [t for t in self.search.get().lower().split() if t]
         sel = {c for c, v in self.class_vars.items() if v.get()}
         sel_status = {k for k, v in self.status_vars.items() if v.get()}
-        _per_tag, _missing, _note = self._conf
-        header = []
-        if self.conf_chk.get():
-            if _note:
-                header.append(f"[IOD conformance] {_note}")
-            elif self._rows:
-                warn = sum(1 for c in _per_tag.values() if c == "TagUnexpected")
-                err = sum(1 for c in _per_tag.values() if c != "TagUnexpected")
-                if warn or err or _missing:
-                    header.append(
-                        f"[IOD conformance]  {_missing and len(_missing) or 0} "
-                        f"required MISSING,  {err} error(s),  "
-                        f"{warn} not-in-IOD (⚠)")
-                else:
-                    header.append("[IOD conformance]  conformant - no issues")
-            if _missing:
-                header.append("  missing: " + ", ".join(_missing[:12])
-                              + (" ..." if len(_missing) > 12 else ""))
-            if header:
-                header.append("")
         phi_on = bool(self.phi_chk.get())
         # When flagging PHI, the list is filtered to the selected PHI types
         # (direct identifier / quasi / review); non-PHI (clear) tags drop out.
         sel_phi = ({c for c, v in self.phi_type_vars.items() if v.get()}
                    if phi_on else set())
+        visible = (["status"] + (["phi"] if phi_on else [])
+                   + ["cls", "tag", "vr", "keyword", "value"])
+        self.table.set_visible_columns(visible)
+
         phi_counts = {phi.IDENTITY: 0, phi.QUASI: 0, phi.POSSIBLE: 0}
-        body = []
-        shown = 0
-        for r in self._rows:
+        rows_out = []
+        for idx, r in enumerate(self._rows):
             cls = tagclass.classify_tag_str(r.tag)
             if cls not in sel:
                 continue
@@ -430,28 +452,43 @@ class TagListPanel(ToolPanel):
                 if cat not in sel_phi:
                     continue
                 phi_counts[cat] = phi_counts.get(cat, 0) + 1
-            line = f"{validity.ICONS[st]:<3}"
-            if phi_on:
-                line += f"{phi.ICONS[cat]:<4}"
-            line += (f"{cls:<13}{r.tag:<24}{r.vr:<4}"
-                     f"{r.keyword:<28}{r.value}")
-            body.append(line)
-            shown += 1
-        cols = (f"{'St':<3}" + (f"{'PHI':<4}" if phi_on else "")
-                + f"{'Class':<13}{'Tag':<24}{'VR':<4}{'Keyword':<28}Value")
+            vals = {"status": validity.ICONS[st],
+                    "phi": phi.ICONS[cat] if phi_on else "",
+                    "cls": cls, "tag": r.tag, "vr": r.vr,
+                    "keyword": r.keyword, "value": r.value}
+            tag = f"phi_{cat}" if phi_on else f"st_{st}"
+            rows_out.append((idx, vals, tag))
+        self.table.set_rows(rows_out)
+        shown = len(rows_out)
+
+        # Summary strip above the table: IOD conformance roll-up + PHI legend.
+        _per_tag, _missing, _note = self._conf
+        parts = []
+        if self.conf_chk.get():
+            if _note:
+                parts.append(f"[IOD conformance] {_note}")
+            elif self._rows:
+                warn = sum(1 for c in _per_tag.values() if c == "TagUnexpected")
+                err = sum(1 for c in _per_tag.values() if c != "TagUnexpected")
+                if warn or err or _missing:
+                    parts.append(
+                        f"[IOD conformance]  {len(_missing)} required MISSING,  "
+                        f"{err} error(s),  {warn} not-in-IOD (⚠)")
+                else:
+                    parts.append("[IOD conformance]  conformant - no issues")
+            if _missing:
+                parts.append("  missing: " + ", ".join(_missing[:12])
+                             + (" ..." if len(_missing) > 12 else ""))
         if phi_on:
             legend = "   ".join(f"{phi.ICONS[c]} {phi.LABELS[c]}"
                                 for c in (phi.IDENTITY, phi.QUASI,
                                           phi.POSSIBLE))
-            header.append(f"[PHI]  {legend}   (same rules as the PHI Check "
-                          "tool)")
-            header.append(
-                f"       {phi_counts[phi.IDENTITY]} direct, "
+            parts.append(
+                f"[PHI]  {legend}   —   {phi_counts[phi.IDENTITY]} direct, "
                 f"{phi_counts[phi.QUASI]} quasi, {phi_counts[phi.POSSIBLE]} "
-                f"review  —  {shown} shown")
-            header.append("")
-        lines = header + [cols, "-" * 100] + body
-        self.log.set_text("\n".join(lines))
+                "review")
+        self.summary.configure(text="\n".join(parts))
+
         total = len(self._rows)
         filtered = (bool(terms) or len(sel) < len(self.class_vars)
                     or len(sel_status) < len(self.status_vars) or phi_on)
