@@ -17,23 +17,21 @@ from ..tools import phi
 from ..tools.compare import csv_safe
 from .base import ToolPanel
 from .panels_files import _DropSourceMixin
+from .table import SortableTable
 from .theme import MUTED
-from .widgets import LogBox, run_threaded, PAD
+from .widgets import run_threaded, PAD
 
-# Per-category row colour for the results table (single hex - used for tk text
-# tags, so no light/dark tuple).
-_ROW_COLOR = {
-    phi.IDENTITY: "#d9695f",   # red   - direct identifier
-    phi.QUASI: "#d9a441",      # amber - quasi / linkage
-    phi.POSSIBLE: "#7b8ce0",   # blue  - review
-    phi.CLEAR: "#8a8a8a",      # grey  - no identity expected
-}
 _FILTERS = ["PHI + risk", "All"] + [phi.LABELS[c] for c in phi.CATEGORIES]
 
-# Column widths for the monospace results table (field / value, like the Tag
-# Lister). Value is clipped to keep columns aligned; the full value is in the
-# CSV export.
-_W_TAG, _W_VR, _W_KW, _W_VAL = 13, 4, 30, 30
+# Results table columns (the per-category colour lives in phi.COLORS).
+_PHI_COLS = [
+    ("cat", "PHI", 44, "str"),
+    ("tag", "Tag", 110, "str"),
+    ("vr", "VR", 44, "str"),
+    ("keyword", "Keyword", 200, "str"),
+    ("value", "Value", 220, "str"),
+    ("why", "Why", 300, "str"),
+]
 
 
 class PhiCheckPanel(_DropSourceMixin, ToolPanel):
@@ -98,29 +96,22 @@ class PhiCheckPanel(_DropSourceMixin, ToolPanel):
                                     text_color=MUTED)
         self.summary.grid(row=3, column=0, sticky="w", padx=PAD)
 
-        # Findings render as an aligned monospace table (field / value, like the
-        # Tag Lister) in a read-only box. set_text never mirrors to the central
-        # log file, so tag values (PHI) stay on screen only. wrap="none" keeps
-        # the columns aligned; each row is coloured by category.
-        self.results = LogBox(self.body)
-        self.results.configure(wrap="none")
+        # Findings render in the shared sortable table, one row per finding,
+        # coloured by category. Tag values (PHI) live only in this table -
+        # never mirrored to the central log file.
+        self.results = SortableTable(self.body, _PHI_COLS, filter_box=False,
+                                     selection_bar=False, selectmode="none",
+                                     height=16)
+        self.results.tree.column("cat", anchor="center")
+        for col in ("keyword", "value", "why"):
+            self.results.stretch_column(col)
         self.results.grid(row=4, column=0, sticky="nsew", padx=PAD,
                           pady=(2, PAD))
-        for cat, col in _ROW_COLOR.items():
-            self.results.tag_config(cat, foreground=col)
-        # Enlarge the leading icon glyph so the category marks read clearly.
-        # Every line's first char gets the same bigger one-cell font, so the
-        # columns stay aligned. CTkTextbox.tag_config forbids 'font', so set it
-        # on the underlying tk Text; size tracks the widget scaling.
-        import tkinter.font as tkfont
-        from customtkinter import ScalingTracker
-        try:
-            ws = ScalingTracker.get_widget_scaling(self.results)
-        except Exception:  # noqa: BLE001
-            ws = 1.0
-        self._icon_font = tkfont.Font(family="Consolas",
-                                      size=max(1, round(14 * ws * 1.5)))
-        self.results._textbox.tag_config("bigicon", font=self._icon_font)
+        for cat, col in phi.COLORS.items():
+            self.results.tag_style(cat, foreground=col)
+
+    def on_show(self) -> None:
+        self.results.restyle()
 
     _LEGEND = (
         "PHI Check categories (worst first):\n"
@@ -160,7 +151,7 @@ class PhiCheckPanel(_DropSourceMixin, ToolPanel):
         self._report = None
         self._scanned = False
         self.log.clear()
-        self.results.set_text("")
+        self.results.clear()
         self.summary.configure(text="")
         self.export_btn.configure(state="disabled")
         self.pbar.set(0)
@@ -178,7 +169,7 @@ class PhiCheckPanel(_DropSourceMixin, ToolPanel):
             self.log.write("Add a study folder first.")
             return
         self._cancel = False
-        self.results.set_text("")
+        self.results.clear()
         self.summary.configure(text="")
         self.export_btn.configure(state="disabled")
         self.btn.configure(state="disabled")
@@ -265,14 +256,10 @@ class PhiCheckPanel(_DropSourceMixin, ToolPanel):
                 return [f for f in findings if f.category == cat]
         return findings
 
-    @staticmethod
-    def _clip(s: str, n: int) -> str:
-        s = s or ""
-        return s if len(s) <= n else s[:n - 1] + "…"
-
     def _render(self):
         if not self._report:
-            self.results.set_text("")
+            self.results.clear()
+            self.summary.configure(text="")
             return
         c = self._report.counts()
         burned = (f"   burned-in: {self._report.burned_in}"
@@ -282,18 +269,10 @@ class PhiCheckPanel(_DropSourceMixin, ToolPanel):
                  f"possible: {c[phi.POSSIBLE]}   clear: {c[phi.CLEAR]}{burned}")
 
         shown = self._shown()
-        if not shown:
-            self.results.set_text("Nothing in this view.")
-            return
-
         mask = bool(self.mask.get())
         limit = 5000
-        header = (f"{'':<3}{'Tag':<{_W_TAG}}{'VR':<{_W_VR}}"
-                  f"{'Keyword':<{_W_KW}}{'Value':<{_W_VAL}}Why")
-        lines = [header, "-" * (3 + _W_TAG + _W_VR + _W_KW + _W_VAL + 40)]
-        cats = []
-        for f in shown[:limit]:
-            icon = phi.ICONS[f.category]
+        rows_out = []
+        for i, f in enumerate(shown[:limit]):
             kw = f.keyword or "(private)"
             if f.has_value:
                 val = "•••" if mask else (f.sample or "")
@@ -302,25 +281,15 @@ class PhiCheckPanel(_DropSourceMixin, ToolPanel):
             why = f.reason + ("  (in sequence)" if f.nested else "")
             if f.distinct > 1:
                 why += f"  [{f.distinct} distinct / {f.instances} obj]"
-            lines.append(
-                f"{icon:<3}{self._clip(f.tag, _W_TAG - 1):<{_W_TAG}}"
-                f"{self._clip(f.vr, _W_VR - 1):<{_W_VR}}"
-                f"{self._clip(kw, _W_KW - 1):<{_W_KW}}"
-                f"{self._clip(val, _W_VAL - 1):<{_W_VAL}}{why}")
-            cats.append(f.category)
+            vals = {"cat": phi.ICONS[f.category], "tag": f.tag, "vr": f.vr,
+                    "keyword": kw, "value": val, "why": why}
+            rows_out.append((i, vals, f.category))
+        self.results.set_rows(rows_out)
         if len(shown) > limit:
-            lines.append("")
-            lines.append(f"... and {len(shown) - limit:,} more "
-                         "(Export CSV for the full list).")
-        self.results.set_text("\n".join(lines))
-        # Enlarge the leading glyph on every line (one-cell font keeps columns
-        # aligned), then colour each data row by category (data starts after
-        # the header + rule).
-        for ln in range(1, len(lines) + 1):
-            self.results.tag_add("bigicon", f"{ln}.0", f"{ln}.1")
-        for k, cat in enumerate(cats):
-            ln = 3 + k
-            self.results.tag_add(cat, f"{ln}.0", f"{ln}.end")
+            self.summary.configure(
+                text=self.summary.cget("text")
+                + f"   —   showing first {limit:,} of {len(shown):,} "
+                "(Export CSV for all)")
 
     def _export(self):
         if not self._report or not self._report.findings:
