@@ -40,28 +40,6 @@ def _name_for_query(value: str) -> str:
     return v + "*"
 
 
-def _study_label(ds) -> str:
-    """One-line description of a C-FIND study match for the results dropdown,
-    including the Accession Number (blank if the archive didn't return one)."""
-    def g(attr):
-        return str(getattr(ds, attr, "") or "")
-    acc = g("AccessionNumber")
-    mod = g("ModalitiesInStudy")
-    n = g("NumberOfStudyRelatedInstances")
-    parts = [
-        g("PatientName") or "?",
-        g("PatientID") or "?",
-        f"Acc {acc}" if acc else "Acc -",
-        g("StudyDescription"),
-        g("StudyDate"),
-    ]
-    if mod:
-        parts.append(mod)
-    if n:
-        parts.append(f"{n} img")
-    return "  |  ".join(p for p in parts if p)
-
-
 # Query/Move results table: (column id, heading, width px, sort kind).
 _QM_COLS = [
     ("name", "Patient Name", 180, "str"),
@@ -742,10 +720,14 @@ class RetrievePanel(ToolPanel):
                                           state="disabled")
         self.retrieve_btn.pack(side="left", padx=PAD)
 
-        self.results = ctk.CTkOptionMenu(self.body, values=["(no results)"],
-                                         width=560)
-        self.results.grid(row=4, column=0, columnspan=4, sticky="ew",
-                          padx=PAD, pady=PAD)
+        # Results: the shared sortable / filterable / multi-select table.
+        # Patient name/ID are PHI - shown on screen only, never logged.
+        self.body.grid_rowconfigure(4, weight=1)
+        self.table = SortableTable(self.body, _QM_COLS, height=11,
+                                   on_select=self._on_sel)
+        self.table.stretch_column("desc")
+        self.table.grid(row=4, column=0, columnspan=4, sticky="nsew",
+                        padx=PAD, pady=PAD)
 
         self.retr_progress = ctk.CTkProgressBar(self.body)
         self.retr_progress.set(0)
@@ -758,10 +740,17 @@ class RetrievePanel(ToolPanel):
                               padx=PAD)
         self._matches = []
         self.out_dir: Path | None = None
-        self._retr_state = {"n": 0, "remaining": 0, "last_ui": 0.0}
+        self._retr_state = {"n": 0, "remaining": 0, "last_ui": 0.0,
+                            "study": 0, "studies": 0}
 
     def on_destinations_changed(self) -> None:
         self.picker.refresh()
+
+    def on_show(self) -> None:
+        self.table.restyle()
+
+    def _on_sel(self, ids: list) -> None:
+        self.retrieve_btn.configure(state="normal" if ids else "disabled")
 
     def _pick_out(self) -> None:
         folder = filedialog.askdirectory()
@@ -787,6 +776,7 @@ class RetrievePanel(ToolPanel):
         # PatientName now comes through **criteria (empty -> universal return key).
         ident = scu.build_query("STUDY", StudyInstanceUID="",
                                 StudyDescription="",
+                                StudyTime="",
                                 ModalitiesInStudy="",
                                 NumberOfStudyRelatedInstances="",
                                 **criteria)
@@ -799,15 +789,10 @@ class RetrievePanel(ToolPanel):
                               tls_args=tls)
 
         def done(result):
-            self._matches = result.datasets
-            if result.datasets:
-                labels = [_study_label(d) for d in result.datasets]
-                self.results.configure(values=labels)
-                self.results.set(labels[0])
-                self.retrieve_btn.configure(state="normal")
-            else:
-                self.results.configure(values=["(no results)"])
-                self.results.set("(no results)")
+            self._matches = list(result.datasets)
+            self.table.set_rows([(i, _study_row(ds), None)
+                                 for i, ds in enumerate(self._matches)])
+            self.retrieve_btn.configure(state="disabled")
             self.log.write(f"[DONE] {result.message}")
             self.query_btn.configure(state="normal")
 
@@ -818,25 +803,26 @@ class RetrievePanel(ToolPanel):
         run_threaded(self, work, done, err)
 
     def _retrieve(self) -> None:
-        vals = self.results._values
-        cur = self.results.get()
-        idx = vals.index(cur) if cur in vals else -1
-        if idx < 0 or idx >= len(self._matches):
-            self.log.write("Select a study to retrieve.")
+        sel_idx = sorted(int(i) for i in self.table.selected_ids())
+        studies = [self._matches[i] for i in sel_idx
+                   if 0 <= i < len(self._matches)]
+        if not studies:
+            self.log.write("Select one or more studies to retrieve.")
             return
         if not self.out_dir:
             self.log.write("Choose an output folder first.")
             return
         node = self.picker.get_node()
         my_ae = self.app.settings.my_aetitle
-        ds = self._matches[idx]
-        ident = scu.build_query("STUDY",
-                                StudyInstanceUID=str(ds.StudyInstanceUID))
         out = self.out_dir
+        n_studies = len(studies)
+        self._retr_state.update(n=0, remaining=0, last_ui=0.0, study=0,
+                                studies=n_studies)
         self.retrieve_btn.configure(state="disabled")
+        self.query_btn.configure(state="disabled")
         self.retr_progress.set(0)
         self.retr_status.configure(text="Starting retrieve...")
-        self.log.write(f"--- C-GET -> {out} ---")
+        self.log.write(f"--- C-GET {n_studies} study(ies) -> {out} ---")
         tls = self.app.tls_args_for(node)
 
         def on_object(n, remaining):
@@ -849,45 +835,60 @@ class RetrievePanel(ToolPanel):
             self._retr_state["last_ui"] = now
             total = n + remaining
             frac = (n / total) if total else 0
+            si = self._retr_state["study"]
 
             def apply():
                 self.retr_progress.set(frac)
                 extra = f" of ~{total:,}" if total else ""
+                pre = f"Study {si}/{n_studies}: " if n_studies > 1 else ""
                 self.retr_status.configure(
-                    text=f"Received {n:,}{extra} object(s)...")
+                    text=f"{pre}received {n:,}{extra} object(s)...")
             self.after(0, apply)
 
         def work():
-            return scu.c_get(my_ae, node, ident, out, model="STUDY",
-                             timeout=max(node.timeout, 120),
-                             progress=self.progress, tls_args=tls,
-                             on_object=on_object)
+            agg = {"saved": 0, "failed": 0, "files": []}
+            for si, ds in enumerate(studies, 1):
+                self._retr_state.update(study=si, last_ui=0.0)
+                ident = scu.build_query(
+                    "STUDY", StudyInstanceUID=str(ds.StudyInstanceUID))
+                res = scu.c_get(my_ae, node, ident, out, model="STUDY",
+                                timeout=max(node.timeout, 120),
+                                progress=self.progress, tls_args=tls,
+                                on_object=on_object)
+                agg["saved"] += res.saved
+                agg["failed"] += res.failed
+                if res.saved_files:
+                    agg["files"].extend(res.saved_files)
+            return agg
 
-        def done(result):
+        def done(agg):
             self.retr_progress.set(1.0)
             self.retr_status.configure(
-                text=f"Done. Saved {result.saved:,} object(s), "
-                     f"failed {result.failed}.")
-            self.log.write(f"[DONE] {result.message}")
-            if result.saved_files:
+                text=f"Done. Saved {agg['saved']:,} object(s), "
+                     f"failed {agg['failed']} across {n_studies} study(ies).")
+            self.log.write(f"[DONE] saved {agg['saved']:,}, failed "
+                           f"{agg['failed']} ({n_studies} study(ies)).")
+            if agg["files"]:
                 stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
                 rep = paths.reports_dir() / f"retrieve_{stamp}_files.csv"
                 try:
                     with open(rep, "w", newline="", encoding="utf-8") as fh:
                         w = csv.writer(fh)
                         w.writerow(["saved_file"])
-                        for p in result.saved_files:
+                        for p in agg["files"]:
                             w.writerow([p])
-                    self.log.write(f"Saved list of {len(result.saved_files):,} "
+                    self.log.write(f"Saved list of {len(agg['files']):,} "
                                    f"received file(s) to {rep}")
                 except OSError:
                     pass
             self.retrieve_btn.configure(state="normal")
+            self.query_btn.configure(state="normal")
 
         def err(exc, tb):
             self.retr_status.configure(text="Retrieve failed.")
             self.log.write(f"[ERROR] {exc}")
             self.retrieve_btn.configure(state="normal")
+            self.query_btn.configure(state="normal")
 
         run_threaded(self, work, done, err)
 
