@@ -7,7 +7,7 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from tkinter import filedialog, ttk
+from tkinter import filedialog
 
 import customtkinter as ctk
 from pydicom import dcmread
@@ -19,7 +19,8 @@ from ..tools.fileops import find_dicom_files, expand_sources
 from .base import ToolPanel
 from .batch import BatchRunner
 from .datepicker import DateRangePicker
-from .theme import MUTED, style_treeview
+from .table import SortableTable
+from .theme import MUTED
 from .widgets import (DestinationPicker, build_drop_zone, run_threaded, PAD)
 
 
@@ -554,50 +555,16 @@ class QueryMovePanel(ToolPanel):
                                       command=self._move, state="disabled")
         self.move_btn.grid(row=0, column=2, padx=PAD)
 
-        # Filter + selection controls (above the table, always visible).
-        selbar = ctk.CTkFrame(self.body, fg_color="transparent")
-        selbar.grid(row=4, column=0, columnspan=4, sticky="ew", padx=PAD,
-                    pady=(PAD, 0))
-        ctk.CTkLabel(selbar, text="Filter").pack(side="left", padx=(0, 4))
-        self.filter_entry = ctk.CTkEntry(
-            selbar, width=240,
-            placeholder_text="substring match across all columns")
-        self.filter_entry.pack(side="left")
-        self.filter_entry.bind("<KeyRelease>", lambda _e: self._rebuild_table())
-        ctk.CTkButton(selbar, text="Select all", width=90,
-                      command=self._select_all).pack(side="left", padx=(PAD, 2))
-        ctk.CTkButton(selbar, text="Clear", width=60, fg_color="gray40",
-                      command=self._clear_sel).pack(side="left", padx=2)
-        self.sel_count = ctk.CTkLabel(selbar, text="", text_color=MUTED)
-        self.sel_count.pack(side="left", padx=PAD)
-
-        # Results: a sortable / multi-select table (ttk.Treeview). Patient
+        # Results: a sortable / filterable / multi-select table. Patient
         # name/ID are PHI - shown on screen only, never written to the log.
-        tablewrap = ctk.CTkFrame(self.body, fg_color="transparent")
-        tablewrap.grid(row=5, column=0, columnspan=4, sticky="nsew",
-                       padx=PAD, pady=PAD)
-        tablewrap.grid_columnconfigure(0, weight=1)
-        tablewrap.grid_rowconfigure(0, weight=1)
-        style_treeview()
-        self.tree = ttk.Treeview(tablewrap, show="headings", height=13,
-                                 selectmode="extended",
-                                 columns=[c[0] for c in _QM_COLS])
-        for cid, head, width, _kind in _QM_COLS:
-            self.tree.heading(cid, text=head,
-                              command=lambda c=cid: self._sort_by(c))
-            self.tree.column(cid, width=width, minwidth=50, anchor="w",
-                             stretch=(cid == "desc"))
-        self.tree.grid(row=0, column=0, sticky="nsew")
-        sb = ctk.CTkScrollbar(tablewrap, command=self.tree.yview)
-        sb.grid(row=0, column=1, sticky="ns")
-        self.tree.configure(yscrollcommand=sb.set)
-        self.tree.bind("<<TreeviewSelect>>", lambda _e: self._update_count())
+        self.body.grid_rowconfigure(5, weight=1)
+        self.table = SortableTable(self.body, _QM_COLS, height=13,
+                                   on_select=self._on_sel)
+        self.table.stretch_column("desc")
+        self.table.grid(row=5, column=0, columnspan=4, sticky="nsew",
+                        padx=PAD, pady=PAD)
 
         self._matches = []
-        self._rows: list[dict] = []
-        self._sort_col = ""
-        self._sort_rev = False
-        self._rebuild_table()
 
     def _dest_ae_values(self) -> list[str]:
         """Distinct AE titles from configured destinations (HL7/MLLP endpoints
@@ -611,75 +578,14 @@ class QueryMovePanel(ToolPanel):
 
     def on_show(self) -> None:
         # Re-sync the table colours in case the appearance changed since build.
-        style_treeview()
+        self.table.restyle()
 
     # -- results table ---------------------------------------------------
-    def _sort_by(self, col: str) -> None:
-        """Toggle the sort on a column (first click ascending)."""
-        if self._sort_col == col:
-            self._sort_rev = not self._sort_rev
-        else:
-            self._sort_col, self._sort_rev = col, False
-        self._rebuild_table()
-
-    def _view_indices(self) -> list[int]:
-        """Indices into ``self._matches`` passing the filter, then sorted."""
-        text = self.filter_entry.get().strip().lower()
-        view = []
-        for i, row in enumerate(self._rows):
-            if text and text not in " ".join(row.values()).lower():
-                continue
-            view.append(i)
-        if self._sort_col:
-            kind = next(k for c, _, _, k in _QM_COLS if c == self._sort_col)
-
-            def key(i):
-                v = self._rows[i].get(self._sort_col, "")
-                if kind == "num":
-                    try:
-                        return (0, float(v))
-                    except ValueError:
-                        return (1, float("inf"))   # blanks / NA sort last
-                return v.lower()
-
-            view.sort(key=key, reverse=self._sort_rev)
-        return view
-
-    def _rebuild_table(self) -> None:
-        self.tree.delete(*self.tree.get_children())
-        for cid, head, _w, _k in _QM_COLS:
-            arrow = ""
-            if cid == self._sort_col:
-                arrow = "  ▼" if self._sort_rev else "  ▲"
-            self.tree.heading(cid, text=head + arrow)
-        for i in self._view_indices():
-            row = self._rows[i]
-            self.tree.insert("", "end", iid=str(i),
-                             values=[row[c] for c, _, _, _ in _QM_COLS])
-        self._update_count()
-
-    def _select_all(self) -> None:
-        self.tree.selection_set(self.tree.get_children())
-        self._update_count()
-
-    def _clear_sel(self) -> None:
-        self.tree.selection_remove(self.tree.selection())
-        self._update_count()
+    def _on_sel(self, ids: list) -> None:
+        self.move_btn.configure(state="normal" if ids else "disabled")
 
     def _selected_datasets(self) -> list:
-        return [self._matches[int(iid)] for iid in self.tree.selection()]
-
-    def _update_count(self) -> None:
-        n = len(self.tree.selection())
-        shown = len(self.tree.get_children())
-        total = len(self._matches)
-        if total:
-            extra = f" ({shown} shown)" if shown != total else ""
-            self.sel_count.configure(
-                text=f"{n} selected · {total} result(s){extra}")
-        else:
-            self.sel_count.configure(text="")
-        self.move_btn.configure(state="normal" if n else "disabled")
+        return [self._matches[int(i)] for i in self.table.selected_ids()]
 
     def _criteria(self) -> dict[str, str]:
         c = {}
@@ -723,8 +629,9 @@ class QueryMovePanel(ToolPanel):
 
         def done(result):
             self._matches = list(result.datasets)
-            self._rows = [_study_row(ds) for ds in self._matches]
-            self._rebuild_table()
+            self.table.set_rows([(i, _study_row(ds), None)
+                                 for i, ds in enumerate(self._matches)])
+            self.move_btn.configure(state="disabled")
             self.log.write(f"[DONE] {result.message}")
             self.query_btn.configure(state="normal")
 
