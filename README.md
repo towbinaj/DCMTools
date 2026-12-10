@@ -29,7 +29,7 @@ initiate to destinations *you* configure.
 
 | Tab | What it does |
 |-----|--------------|
-| **Query / Move** | C-FIND a source, then C-MOVE the picked studies to a destination AE. Results show in a sortable table (click any column header — Images sorts numerically, dates chronologically), with a string filter (all columns or one) and Ctrl/Shift multi-select. Query by Patient ID / Accession / Name and a **Study Date** range — *On / From / Until / Range* with calendar pickers (no typing YYYYMMDD). |
+| **Query / Move** | C-FIND a source, then C-MOVE the picked studies to a destination AE. Results show in a sortable table (Patient Name / ID, Accession, Description, Study Date, Study Time, Modality, Images — click a header to sort; Images numerically, dates/times chronologically), with a substring filter across all columns and Ctrl/Shift multi-select. Query by Patient ID / Accession / Name and a **Study Date** range — *On / From / Until / Range* with calendar pickers (month + year dropdowns, no typing YYYYMMDD). |
 | **Echo All (health)** | Ping every saved destination; sortable table (click a column), OK/Fail filter, latency. |
 | **Retrieve (C-Get)** | Pull studies to a local folder over one association — no need to register your AE/port on the remote (firewall-friendly). |
 | **Storage Commit** | Ask an archive to confirm it stored specific objects (N-ACTION + N-EVENT-REPORT). |

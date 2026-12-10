@@ -46,13 +46,20 @@ class _CalendarPopup(ctk.CTkToplevel):
 
         head = ctk.CTkFrame(self, fg_color="transparent")
         head.pack(fill="x", padx=PAD, pady=(PAD, 2))
-        ctk.CTkButton(head, text="◀", width=30,
+        ctk.CTkButton(head, text="◀", width=28,
                       command=lambda: self._shift(-1)).pack(side="left")
-        self._title = ctk.CTkLabel(head, text="",
-                                   font=ctk.CTkFont(size=14, weight="bold"))
-        self._title.pack(side="left", expand=True)
-        ctk.CTkButton(head, text="▶", width=30,
+        ctk.CTkButton(head, text="▶", width=28,
                       command=lambda: self._shift(1)).pack(side="right")
+        # Month + year dropdowns so you can jump straight to a year.
+        self._month_menu = ctk.CTkOptionMenu(
+            head, width=108, command=self._pick_month,
+            values=[calendar.month_name[m] for m in range(1, 13)])
+        self._month_menu.pack(side="left", padx=4)
+        this_year = date.today().year
+        self._year_menu = ctk.CTkOptionMenu(
+            head, width=78, command=self._pick_year,
+            values=[str(y) for y in range(this_year + 1, 1969, -1)])
+        self._year_menu.pack(side="left")
 
         self._grid = ctk.CTkFrame(self, fg_color="transparent")
         self._grid.pack(padx=PAD, pady=2)
@@ -85,6 +92,17 @@ class _CalendarPopup(ctk.CTkToplevel):
         self._month = m % 12 + 1
         self._draw()
 
+    def _pick_month(self, name: str) -> None:
+        self._month = list(calendar.month_name).index(name)
+        self._draw()
+
+    def _pick_year(self, val: str) -> None:
+        try:
+            self._year = int(val)
+        except ValueError:
+            return
+        self._draw()
+
     def _choose(self, d: date | None) -> None:
         self._on_pick(d)
         self.destroy()
@@ -92,8 +110,8 @@ class _CalendarPopup(ctk.CTkToplevel):
     def _draw(self) -> None:
         for w in self._grid.winfo_children():
             w.destroy()
-        self._title.configure(
-            text=f"{calendar.month_name[self._month]} {self._year}")
+        self._month_menu.set(calendar.month_name[self._month])
+        self._year_menu.set(str(self._year))
         for c, name in enumerate(_DOW):
             ctk.CTkLabel(self._grid, text=name, width=36,
                          text_color=MUTED).grid(row=0, column=c, padx=1, pady=1)

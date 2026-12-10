@@ -11,6 +11,7 @@ from tkinter import filedialog, ttk
 
 import customtkinter as ctk
 from pydicom import dcmread
+from pydicom.multival import MultiValue
 
 from .. import config, paths
 from ..net import scu
@@ -62,26 +63,40 @@ def _study_label(ds) -> str:
 
 # Query/Move results table: (column id, heading, width px, sort kind).
 _QM_COLS = [
-    ("name", "Patient Name", 190, "str"),
-    ("pid", "Patient ID", 120, "str"),
-    ("acc", "Accession", 120, "str"),
-    ("desc", "Description", 200, "str"),
-    ("date", "Study Date", 100, "date"),
-    ("mod", "Modality", 90, "str"),
-    ("img", "Images", 70, "num"),
+    ("name", "Patient Name", 180, "str"),
+    ("pid", "Patient ID", 110, "str"),
+    ("acc", "Accession", 110, "str"),
+    ("desc", "Description", 180, "str"),
+    ("date", "Study Date", 95, "date"),
+    ("time", "Study Time", 85, "str"),
+    ("mod", "Modality", 110, "str"),
+    ("img", "Images", 65, "num"),
 ]
 
 
 def _study_row(ds) -> dict:
     """Display values (one per table column) for a C-FIND study match."""
     def g(attr):
-        return str(getattr(ds, attr, "") or "")
+        v = getattr(ds, attr, None)
+        if v is None:
+            return ""
+        # Multi-valued elements (e.g. ModalitiesInStudy) come back as a
+        # pydicom MultiValue; join them instead of showing the list repr.
+        if isinstance(v, MultiValue):
+            return "/".join(str(x) for x in v)
+        return str(v)
     d = g("StudyDate")
     date_disp = (f"{d[:4]}-{d[4:6]}-{d[6:8]}"
                  if len(d) == 8 and d.isdigit() else d)
+    t = g("StudyTime").split(".")[0]   # drop fractional seconds
+    time_disp = (f"{t[:2]}:{t[2:4]}:{t[4:6]}"
+                 if len(t) >= 6 and t[:6].isdigit()
+                 else (f"{t[:2]}:{t[2:4]}" if len(t) >= 4 and t[:4].isdigit()
+                       else t))
     return {"name": g("PatientName"), "pid": g("PatientID"),
             "acc": g("AccessionNumber"), "desc": g("StudyDescription"),
-            "date": date_disp, "mod": g("ModalitiesInStudy"),
+            "date": date_disp, "time": time_disp,
+            "mod": g("ModalitiesInStudy"),
             "img": g("NumberOfStudyRelatedInstances")}
 
 
@@ -544,17 +559,11 @@ class QueryMovePanel(ToolPanel):
         selbar.grid(row=4, column=0, columnspan=4, sticky="ew", padx=PAD,
                     pady=(PAD, 0))
         ctk.CTkLabel(selbar, text="Filter").pack(side="left", padx=(0, 4))
-        self.filter_entry = ctk.CTkEntry(selbar, width=200,
-                                         placeholder_text="substring match")
+        self.filter_entry = ctk.CTkEntry(
+            selbar, width=240,
+            placeholder_text="substring match across all columns")
         self.filter_entry.pack(side="left")
         self.filter_entry.bind("<KeyRelease>", lambda _e: self._rebuild_table())
-        self._col_labels = ["All columns"] + [h for _, h, _, _ in _QM_COLS]
-        self._label_to_col = {h: c for c, h, _, _ in _QM_COLS}
-        self.filter_col = ctk.CTkOptionMenu(
-            selbar, values=self._col_labels, width=150,
-            command=lambda _v: self._rebuild_table())
-        self.filter_col.set("All columns")
-        self.filter_col.pack(side="left", padx=4)
         ctk.CTkButton(selbar, text="Select all", width=90,
                       command=self._select_all).pack(side="left", padx=(PAD, 2))
         ctk.CTkButton(selbar, text="Clear", width=60, fg_color="gray40",
@@ -616,15 +625,10 @@ class QueryMovePanel(ToolPanel):
     def _view_indices(self) -> list[int]:
         """Indices into ``self._matches`` passing the filter, then sorted."""
         text = self.filter_entry.get().strip().lower()
-        col_label = self.filter_col.get()
-        scope = self._label_to_col.get(col_label)   # None => all columns
         view = []
         for i, row in enumerate(self._rows):
-            if text:
-                hay = (row.get(scope, "") if scope
-                       else " ".join(row.values())).lower()
-                if text not in hay:
-                    continue
+            if text and text not in " ".join(row.values()).lower():
+                continue
             view.append(i)
         if self._sort_col:
             kind = next(k for c, _, _, k in _QM_COLS if c == self._sort_col)
@@ -705,6 +709,7 @@ class QueryMovePanel(ToolPanel):
         ident = scu.build_query("STUDY",
                                 StudyInstanceUID="",
                                 StudyDescription="",
+                                StudyTime="",
                                 ModalitiesInStudy="",
                                 NumberOfStudyRelatedInstances="",
                                 **criteria)
