@@ -18,8 +18,21 @@ from ..tools.fileops import expand_sources
 from ..tools import modality as modtool
 from .base import ToolPanel
 from .batch import BatchRunner
-from .theme import MUTED, mono, tool_color
+from .table import SortableTable
+from .theme import MUTED, tool_color
 from .widgets import DestinationPicker, build_drop_zone, run_threaded, PAD
+
+# Worklist results table columns.
+_MWL_COLS = [
+    ("patient", "Patient", 180, "str"),
+    ("pid", "ID", 110, "str"),
+    ("mod", "Mod", 50, "str"),
+    ("station", "Station", 110, "str"),
+    ("date", "Date", 90, "str"),
+    ("time", "Time", 70, "str"),
+    ("acc", "Accession", 110, "str"),
+    ("proc", "Procedure", 240, "str"),
+]
 
 
 class ModalitySCUPanel(ToolPanel):
@@ -63,7 +76,7 @@ class ModalitySCUPanel(ToolPanel):
 
         # ===== Step 1: query worklist + pick a scheduled step =====
         t1.grid_columnconfigure(0, weight=1)
-        t1.grid_rowconfigure(2, weight=1)     # results expand
+        t1.grid_rowconfigure(3, weight=1)     # results expand
         self.ris = DestinationPicker(t1, self.app, label="Worklist / MPPS server",
                                      remember_key="ModalityRIS",
                                      groups=[DEST_GROUP_WORKLIST])
@@ -100,12 +113,16 @@ class ModalitySCUPanel(ToolPanel):
         self.query_status = ctk.CTkLabel(qbar, text="", text_color=MUTED)
         self.query_status.pack(side="left", padx=PAD)
 
-        self.results = ctk.CTkScrollableFrame(
-            t1, label_text="Scheduled procedure steps (pick one, then open "
-                            "'2 · Exam images')")
-        self.results.grid(row=2, column=0, sticky="nsew", padx=PAD, pady=(0, PAD))
-        self.results.grid_columnconfigure(0, weight=1)
-        self._sel = ctk.IntVar(value=-1)
+        ctk.CTkLabel(
+            t1, anchor="w", text_color=MUTED,
+            text="Scheduled procedure steps (pick one, then open "
+                 "'2 · Exam images'):").grid(row=2, column=0, sticky="w",
+                                             padx=PAD, pady=(2, 0))
+        self.results = SortableTable(t1, _MWL_COLS, selectmode="browse",
+                                     selection_bar=False, on_select=self._on_pick,
+                                     height=9)
+        self.results.stretch_column("proc")
+        self.results.grid(row=3, column=0, sticky="nsew", padx=PAD, pady=(0, PAD))
 
         # ===== Step 2: load the images acquired for this exam =====
         t2.grid_columnconfigure(0, weight=1)
@@ -173,6 +190,9 @@ class ModalitySCUPanel(ToolPanel):
         self.pacs.refresh()
         self._refresh_exam_summary()
 
+    def on_show(self) -> None:
+        self.results.restyle()
+
     # -- worklist --------------------------------------------------------
     def _reset_query(self) -> None:
         self.qf["date"].delete(0, "end")
@@ -221,39 +241,30 @@ class ModalitySCUPanel(ToolPanel):
         run_threaded(self, work, done, err)
 
     def _render_results(self) -> None:
-        for w in self.results.winfo_children():
-            w.destroy()
-        self._sel.set(-1)
         self.sel_banner.configure(
             text="No worklist item selected - pick one on step 1.",
             text_color=MUTED)
-        if not self._items:
-            ctk.CTkLabel(self.results, text="No worklist items.",
-                         text_color=MUTED).grid(sticky="w", padx=4, pady=4)
-            return
-        header = (f"{'Patient':22} {'ID':12} {'Mod':4} {'Station':12} "
-                  f"{'Date':8} {'Time':6} {'Accession':12} Procedure")
-        ctk.CTkLabel(self.results, text=header, anchor="w", font=mono(11),
-                     text_color=MUTED).grid(sticky="w", padx=4)
+        rows = []
         for i, it in enumerate(self._items):
-            t = it.get("ScheduledProcedureStepStartTime", "")[:6]
-            line = (f"{it['PatientName'][:22]:22} {it['PatientID'][:12]:12} "
-                    f"{it['Modality'][:4]:4} {it['ScheduledStationAETitle'][:12]:12} "
-                    f"{it['ScheduledProcedureStepStartDate']:8} {t:6} "
-                    f"{it['AccessionNumber'][:12]:12} "
-                    f"{it['RequestedProcedureDescription']}")
-            ctk.CTkRadioButton(self.results, text=line, font=mono(11),
-                               variable=self._sel, value=i,
-                               command=self._on_pick).grid(
-                sticky="w", padx=4, pady=1)
+            rows.append((i, {
+                "patient": it["PatientName"], "pid": it["PatientID"],
+                "mod": it["Modality"],
+                "station": it["ScheduledStationAETitle"],
+                "date": it["ScheduledProcedureStepStartDate"],
+                "time": it.get("ScheduledProcedureStepStartTime", "")[:6],
+                "acc": it["AccessionNumber"],
+                "proc": it["RequestedProcedureDescription"]}, None))
+        self.results.set_rows(rows)
 
     def _selected_item(self) -> dict | None:
-        i = self._sel.get()
-        if 0 <= i < len(self._items):
-            return self._items[i]
+        ids = self.results.selected_ids()
+        if ids:
+            i = int(ids[0])
+            if 0 <= i < len(self._items):
+                return self._items[i]
         return None
 
-    def _on_pick(self) -> None:
+    def _on_pick(self, _ids=None) -> None:
         it = self._selected_item()
         if it:
             self.sel_banner.configure(
