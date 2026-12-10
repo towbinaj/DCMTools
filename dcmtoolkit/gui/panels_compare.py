@@ -15,6 +15,7 @@ import customtkinter as ctk
 
 from ..tools import compare, tagclass, validity, conformance
 from .base import ToolPanel
+from .table import SortableTable
 from .theme import MUTED
 from .widgets import run_threaded, PAD
 
@@ -23,6 +24,18 @@ _MODES = {"Images (2 files)": "images",
           "Studies": "studies"}
 _STATUS = {"different": "DIFF", "only_a": "A only", "only_b": "B only",
            "same": "same"}
+# Row colour by diff status (amber = changed, blues = present on one side).
+_DIFF_COLOR = {"different": "#d9a441", "only_a": "#7b8ce0",
+               "only_b": "#b483d9", "same": ""}
+_TC_COLS = [
+    ("v", "V", 34, "str"),
+    ("status", "Status", 80, "str"),
+    ("cls", "Class", 110, "str"),
+    ("tag", "Tag", 110, "str"),
+    ("keyword", "Keyword", 220, "str"),
+    ("a", "A", 240, "str"),
+    ("b", "B", 240, "str"),
+]
 
 
 class ComparePanel(ToolPanel):
@@ -113,15 +126,23 @@ class ComparePanel(ToolPanel):
             cb.pack(side="left", padx=4)
             self.status_vars[key] = cb
 
-        self.out = ctk.CTkTextbox(self.body, wrap="none",
-                                  font=ctk.CTkFont(family="Consolas", size=12))
-        self.out.grid(row=4, column=0, sticky="nsew", padx=PAD, pady=PAD)
-        self.out.configure(state="disabled")
+        self.table = SortableTable(self.body, _TC_COLS, filter_box=False,
+                                   selection_bar=False, selectmode="none",
+                                   height=16)
+        for col in ("keyword", "a", "b"):
+            self.table.stretch_column(col)
+        self.table.grid(row=4, column=0, sticky="nsew", padx=PAD, pady=PAD)
+        for key, col in _DIFF_COLOR.items():
+            if col:
+                self.table.tag_style(f"d_{key}", foreground=col)
         self.summary = ctk.CTkLabel(self.body, text="", anchor="w",
                                     text_color=MUTED)
         self.summary.grid(row=5, column=0, sticky="w", padx=PAD, pady=(0, PAD))
 
         self._mode_changed()
+
+    def on_show(self) -> None:
+        self.table.restyle()
 
     def _set_all_classes(self, on: bool) -> None:
         for v in self.class_vars.values():
@@ -221,10 +242,12 @@ class ComparePanel(ToolPanel):
             pa, sa = self._resolve("a")
             pb, sb = self._resolve("b")
         except ValueError as exc:
-            self._set_out(str(exc))
+            self.table.clear()
+            self.summary.configure(text=str(exc))
             return
         self.cmp_btn.configure(state="disabled")
-        self._set_out("Comparing...")
+        self.table.clear()
+        self.summary.configure(text="Comparing...")
 
         def prep(payload):
             """A side -> (tag_map, conf_map). A snapshot (dict) is already a tag
@@ -253,23 +276,23 @@ class ComparePanel(ToolPanel):
             self.cmp_btn.configure(state="normal")
 
         def err(exc, tb):
-            self._set_out(f"[ERROR] {exc}")
+            self.table.clear()
+            self.summary.configure(text=f"[ERROR] {exc}")
             self.cmp_btn.configure(state="normal")
 
         run_threaded(self, work, done, err)
 
     def _render(self) -> None:
         if not self._diff:
+            self.table.clear()
             return
         only_diff = bool(self.only_diff.get())
         sel = {c for c, v in self.class_vars.items() if v.get()}
         sel_status = {k for k, v in self.status_vars.items() if v.get()}
         terms = [t for t in self.search.get().lower().split() if t]
-        hdr = (f"{'V':<2}{'Status':<7}{'Class':<13}{'Tag':<13}{'Keyword':<26}"
-               f"{'A':<34}{'B':<34}")
-        lines = [hdr, "-" * len(hdr)]
         counts = {"different": 0, "only_a": 0, "only_b": 0, "same": 0}
-        for r in self._diff:
+        rows_out = []
+        for idx, r in enumerate(self._diff):
             counts[r.status] += 1
             if only_diff and r.status == "same":
                 continue
@@ -280,21 +303,16 @@ class ComparePanel(ToolPanel):
             hay = f"{r.tag} {r.keyword} {r.a} {r.b} {r.cls}".lower()
             if not all(t in hay for t in terms):
                 continue
-            lines.append(f"{validity.ICONS[r.validity]:<2}"
-                         f"{_STATUS[r.status]:<7}{r.cls:<13}{r.tag:<13}"
-                         f"{r.keyword[:25]:<26}{r.a[:33]:<34}{r.b[:33]:<34}")
-        self._set_out("\n".join(lines))
+            vals = {"v": validity.ICONS[r.validity], "status": _STATUS[r.status],
+                    "cls": r.cls, "tag": r.tag, "keyword": r.keyword,
+                    "a": r.a, "b": r.b}
+            rows_out.append((idx, vals, f"d_{r.status}"))
+        self.table.set_rows(rows_out)
         sa, sb = self._summ["a"], self._summ["b"]
         self.summary.configure(
             text=f"A: {sa.instances} img   |   B: {sb.instances} img   |   "
                  f"{counts['different']} different, {counts['only_a']} A-only, "
                  f"{counts['only_b']} B-only, {counts['same']} same")
-
-    def _set_out(self, text: str) -> None:
-        self.out.configure(state="normal")
-        self.out.delete("1.0", "end")
-        self.out.insert("1.0", text)
-        self.out.configure(state="disabled")
 
     def _export(self) -> None:
         if not self._diff:
