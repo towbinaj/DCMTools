@@ -7,7 +7,7 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from tkinter import filedialog
+from tkinter import filedialog, ttk
 
 import customtkinter as ctk
 from pydicom import dcmread
@@ -17,7 +17,8 @@ from ..net import scu
 from ..tools.fileops import find_dicom_files, expand_sources
 from .base import ToolPanel
 from .batch import BatchRunner
-from .theme import MUTED
+from .datepicker import DateRangePicker
+from .theme import MUTED, style_treeview
 from .widgets import (DestinationPicker, build_drop_zone, run_threaded, PAD)
 
 
@@ -57,6 +58,31 @@ def _study_label(ds) -> str:
     if n:
         parts.append(f"{n} img")
     return "  |  ".join(p for p in parts if p)
+
+
+# Query/Move results table: (column id, heading, width px, sort kind).
+_QM_COLS = [
+    ("name", "Patient Name", 190, "str"),
+    ("pid", "Patient ID", 120, "str"),
+    ("acc", "Accession", 120, "str"),
+    ("desc", "Description", 200, "str"),
+    ("date", "Study Date", 100, "date"),
+    ("mod", "Modality", 90, "str"),
+    ("img", "Images", 70, "num"),
+]
+
+
+def _study_row(ds) -> dict:
+    """Display values (one per table column) for a C-FIND study match."""
+    def g(attr):
+        return str(getattr(ds, attr, "") or "")
+    d = g("StudyDate")
+    date_disp = (f"{d[:4]}-{d[4:6]}-{d[6:8]}"
+                 if len(d) == 8 and d.isdigit() else d)
+    return {"name": g("PatientName"), "pid": g("PatientID"),
+            "acc": g("AccessionNumber"), "desc": g("StudyDescription"),
+            "date": date_disp, "mod": g("ModalitiesInStudy"),
+            "img": g("NumberOfStudyRelatedInstances")}
 
 
 class EchoPanel(ToolPanel):
@@ -482,13 +508,17 @@ class QueryMovePanel(ToolPanel):
             ("PatientID", "Patient ID"),
             ("AccessionNumber", "Accession"),
             ("PatientName", "Patient Name"),
-            ("StudyDate", "Study Date (YYYYMMDD)"),
         ]):
-            ctk.CTkLabel(crit, text=label, width=150, anchor="w").grid(
+            ctk.CTkLabel(crit, text=label, width=120, anchor="w").grid(
                 row=i, column=0, sticky="w", pady=2)
             e = ctk.CTkEntry(crit, width=260)
             e.grid(row=i, column=1, sticky="w", pady=2)
             self.fields[key] = e
+        # Study date: Any / On / From / Until / Range, with calendar pickers.
+        ctk.CTkLabel(crit, text="Study Date", width=120, anchor="w").grid(
+            row=3, column=0, sticky="w", pady=2)
+        self.date_range = DateRangePicker(crit)
+        self.date_range.grid(row=3, column=1, sticky="w", pady=2)
 
         self.query_btn = ctk.CTkButton(self.body, text="Query (C-FIND)",
                                        command=self._query)
@@ -509,31 +539,56 @@ class QueryMovePanel(ToolPanel):
                                       command=self._move, state="disabled")
         self.move_btn.grid(row=0, column=2, padx=PAD)
 
-        # Selection controls (above the list so they're always visible)
+        # Filter + selection controls (above the table, always visible).
         selbar = ctk.CTkFrame(self.body, fg_color="transparent")
         selbar.grid(row=4, column=0, columnspan=4, sticky="ew", padx=PAD,
                     pady=(PAD, 0))
-        self._all_var = ctk.BooleanVar(value=False)
-        self.select_all = ctk.CTkCheckBox(selbar, text="Select all",
-                                          variable=self._all_var,
-                                          command=self._toggle_all,
-                                          state="disabled")
-        self.select_all.pack(side="left")
+        ctk.CTkLabel(selbar, text="Filter").pack(side="left", padx=(0, 4))
+        self.filter_entry = ctk.CTkEntry(selbar, width=200,
+                                         placeholder_text="substring match")
+        self.filter_entry.pack(side="left")
+        self.filter_entry.bind("<KeyRelease>", lambda _e: self._rebuild_table())
+        self._col_labels = ["All columns"] + [h for _, h, _, _ in _QM_COLS]
+        self._label_to_col = {h: c for c, h, _, _ in _QM_COLS}
+        self.filter_col = ctk.CTkOptionMenu(
+            selbar, values=self._col_labels, width=150,
+            command=lambda _v: self._rebuild_table())
+        self.filter_col.set("All columns")
+        self.filter_col.pack(side="left", padx=4)
+        ctk.CTkButton(selbar, text="Select all", width=90,
+                      command=self._select_all).pack(side="left", padx=(PAD, 2))
+        ctk.CTkButton(selbar, text="Clear", width=60, fg_color="gray40",
+                      command=self._clear_sel).pack(side="left", padx=2)
         self.sel_count = ctk.CTkLabel(selbar, text="", text_color=MUTED)
         self.sel_count.pack(side="left", padx=PAD)
 
-        # Results: an inline scrollable list of checkboxes (not a dropdown), so
-        # several studies can be ticked and moved in one go.
-        self.results = ctk.CTkScrollableFrame(
-            self.body, height=280,
-            label_text="Query results — tick the studies to move")
-        self.results.grid(row=5, column=0, columnspan=4, sticky="ew",
-                          padx=PAD, pady=PAD)
-        self.results.grid_columnconfigure(0, weight=1)
+        # Results: a sortable / multi-select table (ttk.Treeview). Patient
+        # name/ID are PHI - shown on screen only, never written to the log.
+        tablewrap = ctk.CTkFrame(self.body, fg_color="transparent")
+        tablewrap.grid(row=5, column=0, columnspan=4, sticky="nsew",
+                       padx=PAD, pady=PAD)
+        tablewrap.grid_columnconfigure(0, weight=1)
+        tablewrap.grid_rowconfigure(0, weight=1)
+        style_treeview()
+        self.tree = ttk.Treeview(tablewrap, show="headings", height=13,
+                                 selectmode="extended",
+                                 columns=[c[0] for c in _QM_COLS])
+        for cid, head, width, _kind in _QM_COLS:
+            self.tree.heading(cid, text=head,
+                              command=lambda c=cid: self._sort_by(c))
+            self.tree.column(cid, width=width, minwidth=50, anchor="w",
+                             stretch=(cid == "desc"))
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        sb = ctk.CTkScrollbar(tablewrap, command=self.tree.yview)
+        sb.grid(row=0, column=1, sticky="ns")
+        self.tree.configure(yscrollcommand=sb.set)
+        self.tree.bind("<<TreeviewSelect>>", lambda _e: self._update_count())
+
         self._matches = []
-        self._check_vars: list[ctk.BooleanVar] = []
-        self._row_font = ctk.CTkFont(size=13)
-        self._render_results()
+        self._rows: list[dict] = []
+        self._sort_col = ""
+        self._sort_rev = False
+        self._rebuild_table()
 
     def _dest_ae_values(self) -> list[str]:
         """Distinct AE titles from configured destinations (HL7/MLLP endpoints
@@ -545,48 +600,82 @@ class QueryMovePanel(ToolPanel):
         self.picker.refresh()
         self.dest_ae.configure(values=self._dest_ae_values())
 
-    # -- results list ----------------------------------------------------
-    def _render_results(self) -> None:
-        for w in self.results.winfo_children():
-            w.destroy()
-        self._check_vars = []
-        self._all_var.set(False)
-        if not self._matches:
-            ctk.CTkLabel(self.results, text="(no results)",
-                         text_color=MUTED).grid(sticky="w", padx=4, pady=4)
-            self.select_all.configure(state="disabled")
-            self.move_btn.configure(state="disabled")
-            self._update_count()
-            return
-        for i, ds in enumerate(self._matches):
-            var = ctk.BooleanVar(value=False)
-            self._check_vars.append(var)
-            # Labels carry patient name/ID (PHI) - shown on screen only, never
-            # written to the mirrored log file.
-            ctk.CTkCheckBox(self.results, text=_study_label(ds),
-                            variable=var, font=self._row_font,
-                            command=self._update_count).grid(
-                row=i, column=0, sticky="w", padx=4, pady=2)
-        self.select_all.configure(state="normal")
+    def on_show(self) -> None:
+        # Re-sync the table colours in case the appearance changed since build.
+        style_treeview()
+
+    # -- results table ---------------------------------------------------
+    def _sort_by(self, col: str) -> None:
+        """Toggle the sort on a column (first click ascending)."""
+        if self._sort_col == col:
+            self._sort_rev = not self._sort_rev
+        else:
+            self._sort_col, self._sort_rev = col, False
+        self._rebuild_table()
+
+    def _view_indices(self) -> list[int]:
+        """Indices into ``self._matches`` passing the filter, then sorted."""
+        text = self.filter_entry.get().strip().lower()
+        col_label = self.filter_col.get()
+        scope = self._label_to_col.get(col_label)   # None => all columns
+        view = []
+        for i, row in enumerate(self._rows):
+            if text:
+                hay = (row.get(scope, "") if scope
+                       else " ".join(row.values())).lower()
+                if text not in hay:
+                    continue
+            view.append(i)
+        if self._sort_col:
+            kind = next(k for c, _, _, k in _QM_COLS if c == self._sort_col)
+
+            def key(i):
+                v = self._rows[i].get(self._sort_col, "")
+                if kind == "num":
+                    try:
+                        return (0, float(v))
+                    except ValueError:
+                        return (1, float("inf"))   # blanks / NA sort last
+                return v.lower()
+
+            view.sort(key=key, reverse=self._sort_rev)
+        return view
+
+    def _rebuild_table(self) -> None:
+        self.tree.delete(*self.tree.get_children())
+        for cid, head, _w, _k in _QM_COLS:
+            arrow = ""
+            if cid == self._sort_col:
+                arrow = "  ▼" if self._sort_rev else "  ▲"
+            self.tree.heading(cid, text=head + arrow)
+        for i in self._view_indices():
+            row = self._rows[i]
+            self.tree.insert("", "end", iid=str(i),
+                             values=[row[c] for c, _, _, _ in _QM_COLS])
         self._update_count()
 
-    def _toggle_all(self) -> None:
-        on = self._all_var.get()
-        for var in self._check_vars:
-            var.set(on)
+    def _select_all(self) -> None:
+        self.tree.selection_set(self.tree.get_children())
         self._update_count()
 
-    def _selected_indices(self) -> list[int]:
-        return [i for i, v in enumerate(self._check_vars) if v.get()]
+    def _clear_sel(self) -> None:
+        self.tree.selection_remove(self.tree.selection())
+        self._update_count()
+
+    def _selected_datasets(self) -> list:
+        return [self._matches[int(iid)] for iid in self.tree.selection()]
 
     def _update_count(self) -> None:
-        n = len(self._selected_indices())
-        total = len(self._check_vars)
-        self.sel_count.configure(
-            text=f"{n} of {total} selected" if total else "")
+        n = len(self.tree.selection())
+        shown = len(self.tree.get_children())
+        total = len(self._matches)
+        if total:
+            extra = f" ({shown} shown)" if shown != total else ""
+            self.sel_count.configure(
+                text=f"{n} selected · {total} result(s){extra}")
+        else:
+            self.sel_count.configure(text="")
         self.move_btn.configure(state="normal" if n else "disabled")
-        # Keep the "Select all" box in sync: ticked only when every row is.
-        self._all_var.set(bool(total) and n == total)
 
     def _criteria(self) -> dict[str, str]:
         c = {}
@@ -595,6 +684,7 @@ class QueryMovePanel(ToolPanel):
             if key == "PatientName":
                 val = _name_for_query(val)
             c[key] = val
+        c["StudyDate"] = self.date_range.dicom_value()
         if c.get("PatientName"):
             # Name is PHI: show it on screen only, never mirror it to the log.
             self.log.append_private(f"Patient Name query: {c['PatientName']}")
@@ -627,8 +717,9 @@ class QueryMovePanel(ToolPanel):
                               tls_args=tls)
 
         def done(result):
-            self._matches = result.datasets
-            self._render_results()
+            self._matches = list(result.datasets)
+            self._rows = [_study_row(ds) for ds in self._matches]
+            self._rebuild_table()
             self.log.write(f"[DONE] {result.message}")
             self.query_btn.configure(state="normal")
 
@@ -639,7 +730,7 @@ class QueryMovePanel(ToolPanel):
         run_threaded(self, work, done, err)
 
     def _move(self) -> None:
-        sel = [self._matches[i] for i in self._selected_indices()]
+        sel = self._selected_datasets()
         if not sel:
             self.log.write("Select one or more studies to move.")
             return

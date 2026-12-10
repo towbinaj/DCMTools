@@ -46,6 +46,35 @@ def mono(size: int = 13) -> ctk.CTkFont:
     return ctk.CTkFont(family="Consolas", size=size)
 
 
+def style_treeview(row_height: int = 26) -> None:
+    """Theme ttk.Treeview to match the current CustomTkinter appearance.
+
+    ttk ignores background colours under the native Windows theme, so switch to
+    'clam' first. Safe to call repeatedly (e.g. after the appearance changes);
+    ttk styles are app-global.
+    """
+    from tkinter import ttk
+
+    dark = ctk.get_appearance_mode() == "Dark"
+    bg = "#2b2b2b" if dark else "#fbfbfb"
+    fg = "#dce4ee" if dark else "#1a1a1a"
+    head_bg = "#3a3a3a" if dark else "#e8e8e8"
+    sel = "#1f6aa5"
+    style = ttk.Style()
+    try:
+        style.theme_use("clam")
+    except Exception:  # noqa: BLE001
+        pass
+    style.configure("Treeview", background=bg, fieldbackground=bg,
+                    foreground=fg, rowheight=row_height, borderwidth=0)
+    style.map("Treeview", background=[("selected", sel)],
+              foreground=[("selected", "#ffffff")])
+    style.configure("Treeview.Heading", background=head_bg, foreground=fg,
+                    relief="flat", font=("Segoe UI", 10, "bold"))
+    style.map("Treeview.Heading",
+              background=[("active", sel), ("pressed", sel)])
+
+
 # Per-tool accent colors. Mid-tone hexes chosen to stay legible on both light
 # and dark backgrounds. Used for the sidebar accent bar + panel title.
 TOOL_COLORS: dict[str, str] = {
