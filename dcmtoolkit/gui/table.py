@@ -12,8 +12,11 @@ selects a colour configured via :meth:`tag_style`.
 
 from __future__ import annotations
 
+import re
 from tkinter import ttk
 from typing import Callable
+
+_NUM_RE = re.compile(r"-?[\d.]+")
 
 import customtkinter as ctk
 
@@ -148,10 +151,10 @@ class SortableTable(ctk.CTkFrame):
             def key(row):
                 v = row[1].get(self._sort_col, "")
                 if kind == "num":
-                    try:
-                        return (0, float(str(v).replace(",", "")))
-                    except ValueError:
-                        return (1, float("inf"))   # blanks / NA last
+                    # Parse a leading number, ignoring any unit suffix
+                    # ("123 ms" -> 123); blanks / NA sort last.
+                    m = _NUM_RE.search(str(v).replace(",", ""))
+                    return (0, float(m.group())) if m else (1, float("inf"))
                 return str(v).lower()
 
             view.sort(key=key, reverse=self._sort_rev)

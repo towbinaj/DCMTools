@@ -121,21 +121,24 @@ class EchoPanel(ToolPanel):
         run_threaded(self, work, done, err)
 
 
+_EA_COLS = [
+    ("name", "Destination", 180, "str"),
+    ("ae", "AE Title", 130, "str"),
+    ("host", "Host : Port", 160, "str"),
+    ("group", "Group", 120, "str"),
+    ("status", "Status", 110, "str"),
+    ("lat", "Latency", 90, "num"),
+]
+
+
 class EchoAllPanel(ToolPanel):
     title = "Echo All (health)"
     description = ("Ping every saved destination with C-ECHO and show which are "
                   "reachable.")
 
-    _COLS = [("name", "Destination"), ("ae", "AE Title"),
-             ("host", "Host : Port"), ("group", "Group"),
-             ("status", "Status"), ("lat", "Latency")]
-
     def build(self) -> None:
-        self._sort_col = "name"
-        self._sort_desc = False
         self._filter = "All"
         self._results: dict[str, dict] = {}
-        self._cells: dict[str, tuple] = {}
 
         # Body fills the panel; the log row is hidden so it must not keep a
         # weighted (empty) row, which is what left the big blank area below.
@@ -159,19 +162,21 @@ class EchoAllPanel(ToolPanel):
         self.summary = ctk.CTkLabel(bar, text="", text_color=MUTED)
         self.summary.pack(side="left", padx=PAD)
 
-        self.table = ctk.CTkScrollableFrame(self.body)
+        self.table = SortableTable(self.body, _EA_COLS, filter_box=False,
+                                   selection_bar=False, selectmode="none",
+                                   height=14)
+        self.table.set_filter_predicate(self._passes_filter)
+        self.table.stretch_column("name")
         self.table.grid(row=1, column=0, sticky="nsew", padx=PAD, pady=(0, PAD))
-        self.table.grid_columnconfigure(0, weight=3, minsize=180)  # name
-        self.table.grid_columnconfigure(1, weight=2, minsize=130)  # AE
-        self.table.grid_columnconfigure(2, weight=2, minsize=160)  # host:port
-        self.table.grid_columnconfigure(3, weight=1, minsize=120)  # group
-        self.table.grid_columnconfigure(4, weight=1, minsize=110)  # status
-        self.table.grid_columnconfigure(5, weight=1, minsize=90)   # latency
-
+        self.table.tag_style("ea_ok", foreground="#2e8b57")
+        self.table.tag_style("ea_fail", foreground="#d9695f")
         self._sync_results()
 
     def on_destinations_changed(self) -> None:
         self._sync_results()
+
+    def on_show(self) -> None:
+        self.table.restyle()
 
     @staticmethod
     def _key(node) -> str:
@@ -188,107 +193,40 @@ class EchoAllPanel(ToolPanel):
             self._results[k] = r
         self._render_table()
 
-    # -- sorting / filtering --------------------------------------------
-    def _sort_by(self, col: str) -> None:
-        if self._sort_col == col:
-            self._sort_desc = not self._sort_desc
-        else:
-            self._sort_col, self._sort_desc = col, False
-        self._render_table()
-
     def _on_filter(self, value: str) -> None:
         self._filter = value
-        self._render_table()
+        self.table.refresh()
 
-    def _passes_filter(self, r: dict) -> bool:
+    def _passes_filter(self, rid: str, _vals: dict) -> bool:
+        r = self._results.get(rid)
+        if r is None:
+            return True
         if self._filter == "OK":
             return r["ok"] is True
         if self._filter == "Fail":
             return r["ok"] is False
         return True
 
-    def _sort_key(self, r: dict):
-        node = r["node"]
-        col = self._sort_col
-        if col == "ae":
-            return node.aetitle.lower()
-        if col == "host":
-            return (node.host, node.port)
-        if col == "group":
-            return (node.group or "").lower()
-        if col == "status":
-            # OK first (asc), then failures, then untested.
-            return 0 if r["ok"] else (1 if r["ok"] is False else 2)
-        if col == "lat":
-            return r["ms"] if r["ms"] is not None else 1 << 30
-        return node.name.lower()
-
-    @staticmethod
-    def _status_color(r: dict):
-        if r["ok"] is True:
-            return "#2a2"
-        if r["ok"] is False:
-            return "#d33"
-        return MUTED
-
     def _render_table(self) -> None:
-        for w in self.table.winfo_children():
-            w.destroy()
-        self._cells = {}
-
-        for ci, (ckey, ctext) in enumerate(self._COLS):
-            arrow = ("  ▼" if self._sort_desc else "  ▲") \
-                if self._sort_col == ckey else ""
-            ctk.CTkButton(
-                self.table, text=ctext + arrow, anchor="w", height=28,
-                fg_color=("gray82", "gray26"), text_color=("gray10", "gray90"),
-                hover_color=("gray72", "gray34"),
-                font=ctk.CTkFont(weight="bold"),
-                command=lambda k=ckey: self._sort_by(k)).grid(
-                row=0, column=ci, sticky="ew", padx=1, pady=(0, 2))
-
-        rows = [r for r in self._results.values() if self._passes_filter(r)]
-        rows.sort(key=self._sort_key, reverse=self._sort_desc)
-        if not rows:
-            msg = ("No destinations - add some in Settings."
-                   if not self._results else
-                   f"No destinations match '{self._filter}'.")
-            ctk.CTkLabel(self.table, text=msg, text_color=MUTED).grid(
-                row=1, column=0, columnspan=len(self._COLS), sticky="w",
-                padx=6, pady=6)
-            return
-        for i, r in enumerate(rows, start=1):
+        rows = []
+        for key, r in self._results.items():
             node = r["node"]
-            ctk.CTkLabel(self.table, text=node.name, anchor="w").grid(
-                row=i, column=0, sticky="ew", padx=4, pady=1)
-            ctk.CTkLabel(self.table, text=node.aetitle, anchor="w",
-                         text_color=MUTED).grid(row=i, column=1, sticky="ew",
-                                                padx=4)
-            ctk.CTkLabel(self.table, text=f"{node.host}:{node.port}",
-                         anchor="w", text_color=MUTED).grid(
-                row=i, column=2, sticky="ew", padx=4)
-            ctk.CTkLabel(self.table, text=node.group or "", anchor="w",
-                         text_color=MUTED).grid(row=i, column=3, sticky="ew",
-                                                padx=4)
-            st = ctk.CTkLabel(self.table, text=r["status"], anchor="w",
-                              text_color=self._status_color(r))
-            st.grid(row=i, column=4, sticky="ew", padx=4)
-            lat = ctk.CTkLabel(
-                self.table, anchor="w", text_color=MUTED,
-                text=(f"{r['ms']} ms" if r["ms"] is not None else "—"))
-            lat.grid(row=i, column=5, sticky="ew", padx=4)
-            self._cells[self._key(node)] = (st, lat)
+            tag = ("ea_ok" if r["ok"] is True
+                   else "ea_fail" if r["ok"] is False else None)
+            rows.append((key, {
+                "name": node.name, "ae": node.aetitle,
+                "host": f"{node.host}:{node.port}", "group": node.group or "",
+                "status": r["status"],
+                "lat": f"{r['ms']} ms" if r["ms"] is not None else "—"},
+                tag))
+        self.table.set_rows(rows)
 
     def _set_status(self, key: str, status: str, ms, ok) -> None:
         r = self._results.get(key)
         if r is None:
             return
         r.update(status=status, ms=ms, ok=ok)
-        cell = self._cells.get(key)
-        if cell:
-            st, lat = cell
-            st.configure(text=status, text_color=self._status_color(r))
-            lat.configure(text=f"{ms} ms" if ms is not None else "—")
+        self._render_table()
 
     # -- test ------------------------------------------------------------
     def _test_all(self) -> None:

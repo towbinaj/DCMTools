@@ -27,6 +27,7 @@ from tkinter import filedialog
 import customtkinter as ctk
 
 from .. import paths
+from .table import SortableTable
 from .theme import MUTED
 from .widgets import run_threaded, PAD
 
@@ -67,7 +68,7 @@ class BatchRunner:
     def build(self, parent) -> ctk.CTkFrame:
         f = ctk.CTkFrame(parent, fg_color="transparent")
         f.grid_columnconfigure(0, weight=1)
-        f.grid_rowconfigure(5, weight=1)
+        f.grid_rowconfigure(6, weight=1)
 
         bar = ctk.CTkFrame(f, fg_color="transparent")
         bar.grid(row=0, column=0, sticky="ew", pady=(0, 4))
@@ -94,11 +95,18 @@ class BatchRunner:
         self.summary_lbl = ctk.CTkLabel(
             f, text="", anchor="w", font=ctk.CTkFont(size=13, weight="bold"))
         self.summary_lbl.grid(row=4, column=0, sticky="w", pady=(4, 0))
-        self.results = ctk.CTkScrollableFrame(
-            f, label_text="Folders needing attention (failures)")
-        self.results.grid(row=5, column=0, sticky="nsew", pady=(2, 0))
-        self.results.grid_columnconfigure(0, weight=1)
-        self._result_rows: dict = {}
+        ctk.CTkLabel(f, text="Folders needing attention (failures):", anchor="w",
+                     text_color=MUTED).grid(row=5, column=0, sticky="w",
+                                            pady=(4, 0))
+        cols = [("folder", "Folder", 320, "str"),
+                ("ok", self.verb.capitalize(), 90, "num"),
+                ("failed", "Failed", 80, "num")]
+        self.results = SortableTable(f, cols, filter_box=False,
+                                     selection_bar=False, selectmode="none",
+                                     height=7)
+        self.results.stretch_column("folder")
+        self.results.tag_style("bad", foreground="#d9695f")
+        self.results.grid(row=6, column=0, sticky="nsew", pady=(2, 0))
         self.frame = f
         return f
 
@@ -120,9 +128,7 @@ class BatchRunner:
         self.status_lbl.configure(text="Idle.")
         self.detail_lbl.configure(text="")
         self.summary_lbl.configure(text="")
-        for w in self.results.winfo_children():
-            w.destroy()
-        self._result_rows = {}
+        self.results.clear()
         self.save_btn.configure(state="disabled")
 
     def failed_paths(self) -> list[Path]:
@@ -138,9 +144,7 @@ class BatchRunner:
         self._folder_totals = dict(folder_totals or {})
         self._on_done = on_done
         self.progress.set(0)
-        for w in self.results.winfo_children():
-            w.destroy()
-        self._result_rows = {}
+        self.results.clear()
         self.summary_lbl.configure(text="")
         self.save_btn.configure(state="disabled")
 
@@ -299,23 +303,13 @@ class BatchRunner:
             text=f"Folders — {done_ct}/{total_folders} done   "
                  f"clean: {clean}   with failures: {len(bad)}   "
                  f"remaining: {max(total_folders - done_ct, 0)}")
-        for fo in bad:
-            oc, fcnt = folders[fo]
-            self._upsert_row(fo, oc, fcnt)
+        self.results.set_rows([
+            (fo, {"folder": Path(fo).name, "ok": str(folders[fo][0]),
+                  "failed": str(folders[fo][1])}, "bad")
+            for fo in bad])
 
         if not done:
             self.panel.after(300, self._tick)
-
-    def _upsert_row(self, folder: str, ok: int, failed: int) -> None:
-        text = f"{Path(folder).name}    {self.verb} {ok}, failed {failed}"
-        existing = self._result_rows.get(folder)
-        if existing is None:
-            lbl = ctk.CTkLabel(self.results, text=text, anchor="w",
-                               text_color="#d9695f")
-            lbl.grid(sticky="ew", padx=4, pady=1)
-            self._result_rows[folder] = lbl
-        else:
-            existing.configure(text=text)
 
     def _finalize(self) -> None:
         self._tick()
