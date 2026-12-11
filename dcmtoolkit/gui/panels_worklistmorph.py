@@ -28,8 +28,22 @@ from ..model import DEST_GROUP_STORAGE, DEST_GROUP_WORKLIST
 from ..net import mwl, scu
 from ..tools import worklistmorph as wm
 from .base import ToolPanel
-from .theme import MUTED, mono, tool_color
+from .table import SortableTable
+from .theme import MUTED, tool_color
 from .widgets import DestinationPicker, run_threaded, PAD
+
+_ORDER_COLS = [
+    ("patient", "Patient", 190, "str"),
+    ("acc", "Accession", 120, "str"),
+    ("mod", "Mod", 55, "str"),
+    ("proc", "Procedure", 260, "str"),
+]
+_MATCH_COLS = [
+    ("date", "Study Date", 100, "str"),
+    ("mod", "Mod", 55, "str"),
+    ("desc", "Description", 280, "str"),
+    ("imgs", "Images", 70, "num"),
+]
 
 
 class WorklistMorphPanel(ToolPanel):
@@ -93,9 +107,11 @@ class WorklistMorphPanel(ToolPanel):
         self.query_status = ctk.CTkLabel(bar, text="", text_color=MUTED)
         self.query_status.pack(side="left", padx=10)
 
-        self.orders = ctk.CTkScrollableFrame(t, height=220)
+        self.orders = SortableTable(t, _ORDER_COLS, selectmode="browse",
+                                    selection_bar=False,
+                                    on_select=self._on_order_pick, height=8)
+        self.orders.stretch_column("proc")
         self.orders.grid(row=2, column=0, sticky="nsew", padx=PAD, pady=PAD)
-        self._osel = ctk.IntVar(value=-1)
 
     def _query(self) -> None:
         node = self.ris.get_node()
@@ -136,24 +152,16 @@ class WorklistMorphPanel(ToolPanel):
         run_threaded(self, work, done, err)
 
     def _render_orders(self) -> None:
-        for w in self.orders.winfo_children():
-            w.destroy()
-        self._osel.set(-1)
-        if not self._order_items:
-            ctk.CTkLabel(self.orders, text="No worklist orders.",
-                         text_color=MUTED).grid(sticky="w", padx=4, pady=4)
-            return
+        rows = []
         for i, it in enumerate(self._order_items):
-            line = (f"{it.get('PatientName', '')[:22]:22} "
-                    f"{it.get('AccessionNumber', '')[:12]:12} "
-                    f"{it.get('Modality', '')[:4]:4} "
-                    f"{it.get('RequestedProcedureDescription', '')}")
-            ctk.CTkRadioButton(self.orders, text=line, font=mono(11),
-                               variable=self._osel, value=i,
-                               command=self._on_order_pick).grid(
-                sticky="w", padx=4, pady=1)
+            rows.append((i, {
+                "patient": it.get("PatientName", ""),
+                "acc": it.get("AccessionNumber", ""),
+                "mod": it.get("Modality", ""),
+                "proc": it.get("RequestedProcedureDescription", "")}, None))
+        self.orders.set_rows(rows)
 
-    def _on_order_pick(self) -> None:
+    def _on_order_pick(self, _ids=None) -> None:
         ctx = self._selected_order_ctx()
         if ctx is None:
             return
@@ -165,15 +173,17 @@ class WorklistMorphPanel(ToolPanel):
             f"{ctx.study_description}", text_color=MUTED)
 
     def _selected_order_ctx(self):
-        i = self._osel.get()
-        if 0 <= i < len(self._orders):
-            return wm.order_to_context(self._orders[i])
+        ids = self.orders.selected_ids()
+        if ids:
+            i = int(ids[0])
+            if 0 <= i < len(self._orders):
+                return wm.order_to_context(self._orders[i])
         return None
 
     # ===== Step 2: source study on the Production VNA =====
     def _build_source_tab(self, t) -> None:
         t.grid_columnconfigure(0, weight=1)
-        t.grid_rowconfigure(3, weight=1)
+        t.grid_rowconfigure(4, weight=1)
         self.order_banner = ctk.CTkLabel(
             t, text="Pick an order on step 1 first.", text_color=MUTED)
         self.order_banner.grid(row=0, column=0, sticky="w", padx=PAD, pady=(PAD, 0))
@@ -195,9 +205,14 @@ class WorklistMorphPanel(ToolPanel):
         self.find_status = ctk.CTkLabel(sf, text="", text_color=MUTED)
         self.find_status.pack(side="left", padx=6)
 
-        self.matches = ctk.CTkScrollableFrame(t, height=220)
-        self.matches.grid(row=3, column=0, sticky="nsew", padx=PAD, pady=PAD)
-        self._msel = ctk.IntVar(value=-1)
+        ctk.CTkLabel(
+            t, anchor="w", text_color=MUTED,
+            text="Pick ONE source study (its pixels will be reused):").grid(
+            row=3, column=0, sticky="w", padx=PAD, pady=(2, 0))
+        self.matches = SortableTable(t, _MATCH_COLS, selectmode="browse",
+                                     selection_bar=False, height=8)
+        self.matches.stretch_column("desc")
+        self.matches.grid(row=4, column=0, sticky="nsew", padx=PAD, pady=PAD)
 
     def _find(self) -> None:
         node = self.prod.get_node()
@@ -238,26 +253,27 @@ class WorklistMorphPanel(ToolPanel):
         run_threaded(self, work, done, err)
 
     def _render_matches(self) -> None:
-        for w in self.matches.winfo_children():
-            w.destroy()
-        self._msel.set(-1)
-        if not self._matches:
-            ctk.CTkLabel(self.matches, text="No matching studies.",
-                         text_color=MUTED).grid(sticky="w", padx=4, pady=4)
-            return
-        ctk.CTkLabel(self.matches,
-                     text="Pick ONE source study (its pixels will be reused):",
-                     text_color=MUTED).grid(sticky="w", padx=4)
+        rows = []
         for i, ds in enumerate(self._matches):
             def g(kw):
                 v = getattr(ds, kw, "")
                 return "" if v is None else str(v)
-            line = (f"{g('StudyDate')[:8]:8}  {g('Modality')[:4]:4}  "
-                    f"{g('StudyDescription')[:30]:30}  "
-                    f"imgs:{g('NumberOfStudyRelatedInstances') or '?'}")
-            ctk.CTkRadioButton(self.matches, text=line, font=mono(11),
-                               variable=self._msel, value=i).grid(
-                sticky="w", padx=4, pady=1)
+            d = g("StudyDate")
+            date = (f"{d[:4]}-{d[4:6]}-{d[6:8]}"
+                    if len(d) == 8 and d.isdigit() else d)
+            rows.append((i, {"date": date, "mod": g("Modality"),
+                             "desc": g("StudyDescription"),
+                             "imgs": g("NumberOfStudyRelatedInstances")},
+                         None))
+        self.matches.set_rows(rows)
+
+    def _selected_match_index(self) -> int:
+        ids = self.matches.selected_ids()
+        return int(ids[0]) if ids else -1
+
+    def on_show(self) -> None:
+        self.orders.restyle()
+        self.matches.restyle()
 
     # ===== Step 3: morph + send =====
     def _build_send_tab(self, t) -> None:
@@ -297,7 +313,7 @@ class WorklistMorphPanel(ToolPanel):
         if ctx is None:
             self.log.write("Pick a worklist order on step 1.")
             return
-        mi = self._msel.get()
+        mi = self._selected_match_index()
         if not (0 <= mi < len(self._matches)):
             self.log.write("Pick a source study on step 2.")
             return
