@@ -29,9 +29,19 @@ from ..print2pacs import (sc_import, video, dicom_import, ffmpeg_tools,
                           reconcile, send)
 from ..tools import render
 from .base import ToolPanel
+from .table import SortableTable
 from .theme import MUTED
 from .widgets import (DestinationPicker, StepWizard, build_drop_zone,
                       run_threaded, PAD)
+
+_P2P_COLS = [
+    ("acc", "Accession", 120, "str"),
+    ("patient", "Patient", 170, "str"),
+    ("pid", "Patient ID", 110, "str"),
+    ("date", "Study Date", 100, "str"),
+    ("desc", "Description", 200, "str"),
+    ("mod", "Modality", 90, "str"),
+]
 
 AUTO_MODALITY = "Auto (by type)"
 MODALITY_CHOICES = [AUTO_MODALITY, "OT", "XC", "SC", "OPT", "OP", "ES",
@@ -110,10 +120,13 @@ class Print2PACSPanel(ToolPanel):
         ctk.CTkButton(bb, text="Test (C-ECHO)", command=self._test, width=120,
                       fg_color="transparent", border_width=1).pack(
             side="left", padx=PAD)
-        self.study_menu = ctk.CTkOptionMenu(parent, values=["(look up a study)"],
-                                            command=self._pick_study, width=560)
-        self.study_menu.grid(row=3, column=0, columnspan=4, sticky="ew",
-                             pady=(2, 2))
+        self.study_table = SortableTable(parent, _P2P_COLS, selectmode="browse",
+                                         selection_bar=False,
+                                         on_select=self._pick_study, height=6)
+        self.study_table.stretch_column("desc")
+        self.study_table.grid(row=3, column=0, columnspan=4, sticky="nsew",
+                              pady=(2, 2))
+        parent.grid_rowconfigure(3, weight=1)
         self.study_lbl = ctk.CTkLabel(parent, text="No study selected.",
                                       text_color=MUTED, anchor="w",
                                       justify="left")
@@ -160,6 +173,9 @@ class Print2PACSPanel(ToolPanel):
                   getattr(self, "send_pick", None)):
             if p:
                 p.refresh()
+
+    def on_show(self) -> None:
+        self.study_table.restyle()
 
     def _validate_step(self, i: int):
         if i == 0 and not (self.pages or self.videos or self.dicoms):
@@ -349,16 +365,24 @@ class Print2PACSPanel(ToolPanel):
             self.lookup_btn.configure(state="normal")
             self.studies = studies
             self.chosen_study = None
+            rows = []
+            for i, s in enumerate(studies):
+                d = s.study_date or ""
+                date = (f"{d[:4]}-{d[4:6]}-{d[6:8]}"
+                        if len(d) == 8 and d.isdigit() else d)
+                rows.append((i, {
+                    "acc": s.accession or "", "patient": s.patient_name or "",
+                    "pid": s.patient_id or "", "date": date,
+                    "desc": s.study_description or "",
+                    "mod": s.modalities or ""}, None))
+            self.study_table.set_rows(rows)
             if not studies:
-                self.study_menu.configure(values=["(no studies found)"])
-                self.study_menu.set("(no studies found)")
                 self.study_lbl.configure(text="No matching study.",
                                          text_color=_ERR)
                 return
-            labels = [self._study_label(s) for s in studies]
-            self.study_menu.configure(values=labels)
-            self.study_menu.set(labels[0])
-            self._pick_study(labels[0])
+            # Auto-select the first row (fires _pick_study via the select event).
+            self.study_table.tree.selection_set(
+                self.study_table.tree.get_children()[0])
 
         def err(exc):
             self.lookup_btn.configure(state="normal")
@@ -366,20 +390,17 @@ class Print2PACSPanel(ToolPanel):
 
         run_threaded(self, work, done, err)
 
-    @staticmethod
-    def _study_label(s: StudyContext) -> str:
-        return (f"{s.accession or '(no acc)'}  -  {s.patient_name}  -  "
-                f"{s.study_date}  -  {s.study_description or s.modalities}")[:90]
-
-    def _pick_study(self, label: str):
-        for s in self.studies:
-            if self._study_label(s) == label:
-                self.chosen_study = s
-                self.study_lbl.configure(
-                    text=f"Selected: {s.patient_name} (ID {s.patient_id})  "
-                         f"acc {s.accession}  study {s.study_date}  "
-                         f"[{s.modalities}]", text_color=MUTED)
-                return
+    def _pick_study(self, ids=None):
+        ids = ids if ids is not None else self.study_table.selected_ids()
+        if not ids:
+            self.chosen_study = None
+            return
+        s = self.studies[int(ids[0])]
+        self.chosen_study = s
+        self.study_lbl.configure(
+            text=f"Selected: {s.patient_name} (ID {s.patient_id})  "
+                 f"acc {s.accession}  study {s.study_date}  "
+                 f"[{s.modalities}]", text_color=MUTED)
 
     # -- send ------------------------------------------------------------
     def _series_info(self) -> SeriesInfo:
