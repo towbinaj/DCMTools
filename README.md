@@ -109,6 +109,16 @@ with per-type checkboxes to narrow to just one kind. It uses the same
 PS3.15-grounded rules as the PHI Check tool, so you can spot identity inline
 without switching tabs.
 
+**Sortable result tables.** Every results list in the app uses one table widget:
+Query/Move and Retrieve matches, the Tag Lister and Tag Compare listings, PHI
+Check findings, the Modality worklist, Worklist Morph's orders and source
+studies, QA findings, Echo All health, Print2PACS study lookup, and the batch
+"folders needing attention" list. Click a column header to sort (numbers and
+latencies sort numerically, dates chronologically, the rest alphabetically;
+click again to reverse), and rows are colour-coded where it helps (validity,
+PHI category, diff status, reachability). The query-match tables add a substring
+filter and Ctrl/Shift multi-select.
+
 ## OHIF viewer
 
 The **Preview** tab's **Open in OHIF viewer** button opens everything you
