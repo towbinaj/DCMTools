@@ -68,6 +68,11 @@ hooks or signing unless asked.
   message), `gui/` (`app.py` + `panels_*.py`), `support.py`, `updater.py`.
 - GUI: panels are built lazily and switched with `tkraise` (z-order), never
   rebuilt or background-prewarmed — prewarming made it much slower.
+- Every results list uses one shared widget, `gui/table.py` `SortableTable`
+  (a themed `ttk.Treeview`: click-to-sort columns, substring filter box or
+  external predicate, single/multi-select, per-row colour/font tags via
+  `tag_style`, `set_visible_columns`). Feed it rows as `(row_id, {col: text},
+  tag)`; keep tag values (PHI) in the table only, never `log.write()`.
 - Destinations are `Node`s grouped PACS/Storage · Worklist/MPPS · HL7/MLLP;
   each tool's picker filters by group. HL7 endpoints need no AE title.
 - Packaging is **onefile** by design (one portable .exe). That makes launch and
