@@ -13,8 +13,15 @@ import customtkinter as ctk
 from ..tools import qa, conformance
 from .base import ToolPanel
 from .panels_files import _DropSourceMixin
+from .table import SortableTable
 from .theme import MUTED
 from .widgets import run_threaded, PAD
+
+_QA_COLS = [
+    ("cat", "Category", 120, "str"),
+    ("summary", "Finding", 360, "str"),
+    ("detail", "Detail", 360, "str"),
+]
 
 _CAT_COLOR = {
     "incongruent": "#d9a441",
@@ -90,6 +97,34 @@ class QAPanel(_DropSourceMixin, ToolPanel):
         ctk.CTkButton(bar, text="Legend", width=80,
                       command=self._show_legend).pack(side="right", padx=PAD)
 
+        statusf = ctk.CTkFrame(self.body, fg_color="transparent")
+        statusf.grid(row=2, column=0, sticky="ew", padx=PAD, pady=(PAD, 0))
+        statusf.grid_columnconfigure(0, weight=1)
+        self.progress = ctk.CTkProgressBar(statusf)
+        self.progress.set(0)
+        self.progress.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+        self.status = ctk.CTkLabel(statusf, text="Add files or a folder, then "
+                                   "Scan.", anchor="w",
+                                   font=ctk.CTkFont(size=14, weight="bold"))
+        self.status.grid(row=1, column=0, sticky="w")
+
+        self.summary = ctk.CTkLabel(self.body, text="", anchor="w",
+                                    text_color=MUTED)
+        self.summary.grid(row=3, column=0, sticky="w", padx=PAD)
+
+        # Findings in the shared sortable table, coloured by category.
+        self.results = SortableTable(self.body, _QA_COLS, filter_box=False,
+                                     selection_bar=False, selectmode="none",
+                                     height=14)
+        self.results.stretch_column("detail")
+        self.results.grid(row=4, column=0, sticky="nsew", padx=PAD,
+                          pady=(2, PAD))
+        for cat, col in _CAT_COLOR.items():
+            self.results.tag_style(cat, foreground=col)
+
+    def on_show(self) -> None:
+        self.results.restyle()
+
     _LEGEND = (
         "QA finding categories:\n"
         "  incongruent - attributes that should match within a "
@@ -118,26 +153,6 @@ class QAPanel(_DropSourceMixin, ToolPanel):
         from tkinter import messagebox
         messagebox.showinfo("QA legend", self._LEGEND, parent=self)
 
-        statusf = ctk.CTkFrame(self.body, fg_color="transparent")
-        statusf.grid(row=2, column=0, sticky="ew", padx=PAD, pady=(PAD, 0))
-        statusf.grid_columnconfigure(0, weight=1)
-        self.progress = ctk.CTkProgressBar(statusf)
-        self.progress.set(0)
-        self.progress.grid(row=0, column=0, sticky="ew", pady=(0, 4))
-        self.status = ctk.CTkLabel(statusf, text="Add files or a folder, then "
-                                   "Scan.", anchor="w",
-                                   font=ctk.CTkFont(size=14, weight="bold"))
-        self.status.grid(row=1, column=0, sticky="w")
-
-        self.summary = ctk.CTkLabel(self.body, text="", anchor="w",
-                                    text_color=MUTED)
-        self.summary.grid(row=3, column=0, sticky="w", padx=PAD)
-
-        self.results = ctk.CTkScrollableFrame(self.body, label_text="Findings")
-        self.results.grid(row=4, column=0, sticky="nsew", padx=PAD,
-                          pady=(2, PAD))
-        self.results.grid_columnconfigure(0, weight=1)
-
     # -- source ----------------------------------------------------------
     def _update_count(self):  # override: flag that shown findings are stale
         self.files = list(dict.fromkeys(self.files))
@@ -155,8 +170,7 @@ class QAPanel(_DropSourceMixin, ToolPanel):
         self._findings = []
         self._scanned = False
         self.log.clear()
-        for w in self.results.winfo_children():
-            w.destroy()
+        self.results.clear()
         self.summary.configure(text="")
         self.export_btn.configure(state="disabled")
         self.progress.set(0)
@@ -175,8 +189,7 @@ class QAPanel(_DropSourceMixin, ToolPanel):
             return
         self._cancel = False
         self._findings = []
-        for w in self.results.winfo_children():
-            w.destroy()
+        self.results.clear()
         self.summary.configure(text="")
         self.export_btn.configure(state="disabled")
         self.btn.configure(state="disabled")
@@ -261,8 +274,6 @@ class QAPanel(_DropSourceMixin, ToolPanel):
 
     # -- results ---------------------------------------------------------
     def _render(self):
-        for w in self.results.winfo_children():
-            w.destroy()
         cat = self.filter.get()
         shown = [f for f in self._findings if cat == "All" or f.category == cat]
 
@@ -272,28 +283,15 @@ class QAPanel(_DropSourceMixin, ToolPanel):
             text="   ".join(f"{c}: {counts.get(c, 0)}"
                             for c in _CATEGORIES[1:]) or "No findings.")
 
-        if not shown:
-            ctk.CTkLabel(self.results, text="No findings in this category.",
-                         text_color=MUTED).grid(sticky="w", padx=4, pady=4)
-            return
-        limit = 500
-        for f in shown[:limit]:
-            row = ctk.CTkFrame(self.results, fg_color="transparent")
-            row.grid(sticky="ew", pady=1)
-            row.grid_columnconfigure(0, weight=1)
-            ctk.CTkLabel(row, text=f"[{f.category}]  {f.summary}", anchor="w",
-                         text_color=_CAT_COLOR.get(f.category, MUTED),
-                         font=ctk.CTkFont(weight="bold")).grid(
-                row=0, column=0, sticky="w")
-            if f.detail:
-                ctk.CTkLabel(row, text=f"      {f.detail}", anchor="w",
-                             text_color=MUTED, justify="left").grid(
-                    row=1, column=0, sticky="w")
+        limit = 2000
+        rows = [(i, {"cat": f.category, "summary": f.summary,
+                     "detail": f.detail or ""}, f.category)
+                for i, f in enumerate(shown[:limit])]
+        self.results.set_rows(rows)
         if len(shown) > limit:
-            ctk.CTkLabel(self.results,
-                         text=f"... and {len(shown) - limit:,} more "
-                              "(Export CSV for the full list).",
-                         text_color=MUTED).grid(sticky="w", padx=4, pady=4)
+            self.summary.configure(
+                text=self.summary.cget("text")
+                + f"   —   showing first {limit:,} of {len(shown):,}")
 
     def _export(self):
         if not self._findings:
