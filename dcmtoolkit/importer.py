@@ -18,7 +18,8 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from .model import Node, DEST_GROUPS, DEST_GROUP_STORAGE
+from .model import (Node, DEST_GROUPS, DEST_GROUP_STORAGE,
+                    is_supported_destination)
 
 
 LEGACY_FILES = ["DCMSend.csv", "DCMQueryMove.csv", "DCMDropMove.csv"]
@@ -149,11 +150,24 @@ def import_csv_file(path: Path) -> ImportResult:
 
 
 def import_json_file(path: Path) -> ImportResult:
-    """Import destinations from a destinations.json file."""
+    """Import destinations from a destinations.json file.
+
+    Entries a sibling app tagged with an unsupported ``kind`` (e.g. a De-ID
+    ``kind: "dicomweb"`` endpoint) are skipped rather than loaded as a DICOM
+    node with a blank AE title; the skipped count is reported as a warning.
+    """
     path = Path(path)
     raw = json.loads(path.read_text(encoding="utf-8"))
-    nodes = [Node.from_dict(d) for d in raw]
-    return _finalize(nodes, [path.name])
+    rows = raw if isinstance(raw, list) else []
+    kept = [d for d in rows if is_supported_destination(d)]
+    skipped = len(rows) - len(kept)
+    nodes = [Node.from_dict(d) for d in kept]
+    result = _finalize(nodes, [path.name])
+    if skipped:
+        result.warnings.insert(
+            0, f"Skipped {skipped} non-DICOM destination(s) (e.g. DICOMweb): "
+               "this toolkit supports only DICOM (DIMSE) peers.")
+    return result
 
 
 def import_any(path: Path) -> ImportResult:

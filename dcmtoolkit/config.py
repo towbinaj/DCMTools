@@ -7,7 +7,7 @@ from dataclasses import dataclass, asdict, field
 from pathlib import Path
 
 from . import paths
-from .model import Node
+from .model import Node, is_supported_destination
 
 
 # ---------------------------------------------------------------------------
@@ -133,7 +133,10 @@ def load_destinations() -> list[Node]:
         raw = json.loads(p.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
         return []
-    return [Node.from_dict(d) for d in raw]
+    # Defensively skip any non-DICOM entry (e.g. a DICOMweb destination written
+    # by a sibling app into a shared/hand-merged file) so it is never loaded as
+    # a DICOM node with a blank AE title.
+    return [Node.from_dict(d) for d in raw if is_supported_destination(d)]
 
 
 def save_destinations(nodes: list[Node]) -> None:

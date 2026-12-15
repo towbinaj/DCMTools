@@ -38,6 +38,22 @@ DEST_GROUP_WORKLIST = "Worklist / MPPS"
 DEST_GROUP_HL7 = "HL7 / MLLP"          # HL7 v2 over MLLP (no AE title)
 DEST_GROUPS = [DEST_GROUP_STORAGE, DEST_GROUP_WORKLIST, DEST_GROUP_HL7]
 
+# Destination "kind" values that sibling apps (e.g. the De-ID tool) write for
+# endpoints that are NOT DICOM/DIMSE peers. This toolkit identifies a node by
+# (aetitle, host, port); a DICOMweb entry stores a url/auth instead, so loading
+# one as a Node yields a blank AE title. Such entries are skipped on import
+# rather than imported broken.
+UNSUPPORTED_DEST_KINDS = {"dicomweb"}
+
+
+def is_supported_destination(d) -> bool:
+    """False for a destination dict tagged with a non-DIMSE ``kind`` (e.g.
+    ``"dicomweb"``) that this toolkit cannot use as a DICOM peer. A dict with no
+    ``kind`` (an ordinary DICOM destination) is supported."""
+    if not isinstance(d, dict):
+        return True   # let the caller/Node.from_dict handle odd shapes as before
+    return str(d.get("kind", "") or "").strip().lower() not in UNSUPPORTED_DEST_KINDS
+
 
 @dataclass
 class Node:
