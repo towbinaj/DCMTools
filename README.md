@@ -49,6 +49,10 @@ Most tools accept **folders and `.zip` archives** (dropped or via the buttons) â
 zips are auto-extracted to a temp folder and queued, no manual unzip. Large
 transfers run in parallel with a progress bar + Cancel.
 
+The left rail groups the tools by task (Network, Files, Modality, HL7, â€¦);
+**click a group header to collapse or expand it**, and the app remembers which
+groups you left collapsed.
+
 ## Validation (QA / Consistency)
 
 Load a folder or zip and scan. Alongside the built-in tag checks

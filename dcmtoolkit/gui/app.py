@@ -292,16 +292,31 @@ class App(*_APP_BASES):
         groups = groups + receiver_group + [("Config", [LogPanel,
                                                         SettingsPanel])]
 
+        # Which groups the user previously collapsed (tolerate a hand-edited
+        # file that isn't a list).
+        saved = self.settings.nav_collapsed
+        collapsed = set(saved) if isinstance(saved, list) else set()
+        self._nav_groups: dict[str, dict] = {}   # label -> header/items/keys/open
+        self._view_group: dict[str, str] = {}    # panel key -> group label
+
         for group_name, panel_classes in groups:
-            ctk.CTkLabel(self.sidebar, text=group_name.upper(),
-                         font=ctk.CTkFont(size=12, weight="bold"),
-                         text_color=MUTED).pack(anchor="w", padx=14,
-                                                 pady=(12, 2))
+            # Clickable header: collapses/expands just this group.
+            header = ctk.CTkButton(
+                self.sidebar, text="", anchor="w", height=22,
+                font=ctk.CTkFont(size=12, weight="bold"),
+                fg_color="transparent", text_color=MUTED,
+                hover_color=("gray80", "gray25"),
+                command=lambda g=group_name: self.toggle_nav_group(g))
+            header.pack(fill="x", padx=10, pady=(12, 2))
+            items = ctk.CTkFrame(self.sidebar, fg_color="transparent")
+            keys = []
             for cls in panel_classes:
                 key = cls.__name__
+                keys.append(key)
                 self._panel_classes[key] = cls   # instantiated on first select()
+                self._view_group[key] = group_name
 
-                item = ctk.CTkFrame(self.sidebar, fg_color="transparent")
+                item = ctk.CTkFrame(items, fg_color="transparent")
                 item.pack(fill="x", padx=8, pady=2)
                 # per-tool color accent bar
                 ctk.CTkFrame(item, width=5, height=30, corner_radius=3,
@@ -315,6 +330,40 @@ class App(*_APP_BASES):
                     command=lambda k=key: self.select(k))
                 btn.pack(side="left", fill="x", expand=True)
                 self._buttons[key] = btn
+            self._nav_groups[group_name] = {
+                "header": header, "items": items, "keys": keys, "open": True}
+            self._set_group_open(group_name, group_name not in collapsed)
+
+    def _set_group_open(self, label: str, is_open: bool) -> None:
+        g = self._nav_groups[label]
+        g["open"] = is_open
+        g["header"].configure(text=("▾  " if is_open else "▸  ")
+                              + label.upper())
+        if is_open:
+            # after= is essential: a re-packed frame otherwise jumps to the
+            # BOTTOM of the sidebar, under the last group.
+            g["items"].pack(fill="x", padx=0, pady=0, after=g["header"])
+        else:
+            g["items"].pack_forget()
+
+    def toggle_nav_group(self, label: str) -> None:
+        """Collapse / expand one nav group and remember it."""
+        g = self._nav_groups.get(label)
+        if g is None:
+            return
+        # The group holding the open panel stays open: its highlighted button
+        # is the only "you are here" marker in the rail.
+        if g["open"] and getattr(self, "_current", "") in g["keys"]:
+            return
+        self._set_group_open(label, not g["open"])
+        self._save_nav_groups()
+
+    def _save_nav_groups(self) -> None:
+        closed = [name for name, grp in self._nav_groups.items()
+                  if not grp["open"]]
+        if closed != self.settings.nav_collapsed:   # avoid needless rewrites
+            self.settings.nav_collapsed = closed
+            config.save_settings(self.settings)
 
     def _ensure_panel(self, key: str):
         """Build a panel the first time it's needed. All panels are stacked in
@@ -345,6 +394,13 @@ class App(*_APP_BASES):
         for k, btn in self._buttons.items():
             btn.configure(fg_color=("gray80", "gray28") if k == key
                           else "transparent")
+        # If this panel lives in a collapsed group, expand it so the "you are
+        # here" highlight is visible (handles code-driven selects and the
+        # remembered last tool at launch).
+        group = self._view_group.get(key)
+        if group and not self._nav_groups[group]["open"]:
+            self._set_group_open(group, True)
+            self._save_nav_groups()
 
     def _geometry_on_screen(self, geo: str) -> bool:
         """True if a saved 'WxH+X+Y' would open (mostly) on the current screen."""
