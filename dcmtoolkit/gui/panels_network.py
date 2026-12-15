@@ -592,7 +592,7 @@ class QueryMovePanel(ToolPanel):
                     agg["completed"] += res.completed
                     agg["failed"] += res.failed
                     agg["warning"] += res.warning
-                    agg["err" if res.failed else "ok"] += 1
+                    agg["ok" if res.ok else "err"] += 1
                     self.progress(f"[{i}/{total}] {res.message}")
                 except Exception as exc:  # noqa: BLE001
                     agg["err"] += 1

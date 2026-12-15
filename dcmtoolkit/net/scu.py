@@ -78,6 +78,38 @@ class MoveResult:
     failed: int = 0
     warning: int = 0
     message: str = ""
+    ok: bool = False
+    status_code: int = -1  # final DIMSE status; -1 = none seen
+
+
+# Named C-MOVE / C-GET final statuses (PS3.4 Annex C / PS3.7) worth surfacing.
+# A refusal returns one of these with zero sub-operation counts, so counts
+# alone look like a clean "0 moved, 0 errors" -- the status code is the signal.
+_MOVE_STATUS = {
+    0xA701: "Refused: out of resources - cannot calculate matches",
+    0xA702: "Refused: out of resources - cannot perform sub-operations",
+    0xA801: "Refused: move destination unknown",
+    0xA900: "Failed: identifier does not match SOP class",
+    0xAA00: "Failed: none of the frames requested were found",
+    0xAA01: "Failed: unable to create new object for this SOP class",
+    0xAA02: "Failed: unable to extract frames",
+    0xAA03: "Failed: time-based request for a non-time-based source",
+    0xAA04: "Failed: invalid request",
+    0xFE00: "Cancelled by the move originator",
+}
+
+
+def _move_status_text(code: int) -> str:
+    """Human-readable label for a C-MOVE/C-GET final status code."""
+    if code < 0:
+        return "no final status received"
+    if code in _MOVE_STATUS:
+        return f"0x{code:04X} {_MOVE_STATUS[code]}"
+    if 0xC000 <= code <= 0xCFFF:
+        return f"0x{code:04X} Failed: unable to process"
+    if code == 0xB000:
+        return f"0x{code:04X} Warning: one or more sub-operations failed"
+    return f"0x{code:04X}"
 
 
 # ---------------------------------------------------------------------------
@@ -402,6 +434,9 @@ def c_move(my_aetitle: str, node: Node, dest_aetitle: str,
         responses = assoc.send_c_move(identifier, dest_aetitle, move_model)
         for status, _ds in responses:
             if not status:
+                # A None status means the association was aborted / the peer
+                # never replied -- treat as a failed move, not a silent 0/0/0.
+                result.status_code = -1
                 continue
             if "NumberOfCompletedSuboperations" in status:
                 result.completed = status.NumberOfCompletedSuboperations or 0
@@ -409,10 +444,23 @@ def c_move(my_aetitle: str, node: Node, dest_aetitle: str,
                 result.failed = status.NumberOfFailedSuboperations or 0
             if "NumberOfWarningSuboperations" in status:
                 result.warning = status.NumberOfWarningSuboperations or 0
+            code = int(getattr(status, "Status", -1))
+            if code not in (0xFF00, 0xFF01):  # not Pending -> this is final
+                result.status_code = code
             progress(f"Move progress: {result.completed} done, "
                      f"{result.failed} failed, {result.warning} warn")
-        result.message = (f"Completed {result.completed}, failed "
-                          f"{result.failed}, warnings {result.warning}.")
+        # Success only when the source PACS confirmed it (0x0000) with no
+        # failed sub-operations. A refusal (0xA8xx/0xA7xx/0xCxxx) or a dropped
+        # association is reported as an error, never as "0 moved, 0 errors".
+        result.ok = (result.status_code == 0x0000 and result.failed == 0)
+        if result.ok:
+            result.message = (f"Completed {result.completed}, failed "
+                              f"{result.failed}, warnings {result.warning}.")
+        else:
+            result.message = (
+                f"MOVE NOT CONFIRMED [{_move_status_text(result.status_code)}] "
+                f"- completed {result.completed}, failed {result.failed}, "
+                f"warnings {result.warning}.")
     finally:
         assoc.release()
     return result

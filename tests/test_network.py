@@ -149,6 +149,75 @@ def test_mpps_create_and_set():
         server.shutdown()
 
 
+def test_c_move_destination_unknown_is_error():
+    # A C-MOVE the source PACS refuses (move destination unknown, 0xA801) must
+    # be reported as an error -- not the old silent "0 moved, 0 errors".
+    from pynetdicom.sop_class import StudyRootQueryRetrieveInformationModelMove
+
+    def handle_move(event):
+        yield (None, None)   # destination unknown -> SCP responds 0xA801
+        yield 0
+
+    ae = AE(ae_title="MOVESCP")
+    ae.add_supported_context(StudyRootQueryRetrieveInformationModelMove)
+    server = ae.start_server(("127.0.0.1", 0), block=False,
+                             evt_handlers=[(evt.EVT_C_MOVE, handle_move)])
+    try:
+        node = Node(name="p", aetitle="MOVESCP", host="127.0.0.1",
+                    port=server.server_address[1], timeout=10)
+        ident = scu.build_query("STUDY", StudyInstanceUID="1.2.3")
+        res = scu.c_move("ME", node, "UNKNOWNDEST", ident, timeout=10)
+        assert res.ok is False
+        assert res.status_code == 0xA801
+        assert "MOVE NOT CONFIRMED" in res.message
+        assert "destination unknown" in res.message.lower()
+    finally:
+        server.shutdown()
+
+
+def test_c_move_success_confirmed():
+    # A move the source PACS confirms (final status 0x0000) with the object
+    # delivered reports ok=True and a completed count.
+    from pynetdicom.sop_class import (StudyRootQueryRetrieveInformationModelMove,
+                                      CTImageStorage)
+    ds = make_ct()
+    received = []
+
+    def store_h(e):
+        received.append(str(e.dataset.SOPInstanceUID))
+        return 0x0000
+
+    dest = AE(ae_title="DESTSCP")
+    dest.add_supported_context(CTImageStorage)
+    dest_server = dest.start_server(("127.0.0.1", 0), block=False,
+                                    evt_handlers=[(evt.EVT_C_STORE, store_h)])
+    store_port = dest_server.server_address[1]
+
+    def handle_move(event):
+        yield ("127.0.0.1", store_port)   # resolve dest AE -> addr/port
+        yield 1                           # one sub-operation
+        yield 0xFF00, ds                  # the object to C-STORE
+
+    mv = AE(ae_title="MOVESCP")
+    mv.add_supported_context(StudyRootQueryRetrieveInformationModelMove)
+    mv.add_requested_context(CTImageStorage)   # for the C-STORE sub-op
+    mv_server = mv.start_server(("127.0.0.1", 0), block=False,
+                                evt_handlers=[(evt.EVT_C_MOVE, handle_move)])
+    try:
+        node = Node(name="p", aetitle="MOVESCP", host="127.0.0.1",
+                    port=mv_server.server_address[1], timeout=10)
+        ident = scu.build_query("STUDY",
+                                StudyInstanceUID=str(ds.StudyInstanceUID))
+        res = scu.c_move("ME", node, "DESTSCP", ident, timeout=10)
+        assert res.ok is True
+        assert res.status_code == 0x0000
+        assert res.completed == 1 and res.failed == 0
+        assert len(received) == 1
+    finally:
+        mv_server.shutdown()
+        dest_server.shutdown()
+
+
 def test_receiver_allowlist_rejects_unlisted_calling_ae(tmp_path):
     # T50: with an allowlist set, the Store SCP accepts a listed calling AE and
     # rejects an unlisted one. Bound to loopback so no firewall prompt.
