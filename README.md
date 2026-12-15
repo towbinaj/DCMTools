@@ -140,6 +140,12 @@ server is involved:
 OHIF's AI-segmentation runtime and whole-slide microscopy mode are left out of
 the bundle to keep the exe small.
 
+If you ever get **"The OHIF viewer is not included in this build"** (an exe that
+was packaged without the viewer), click **⬆ Repair components** in the top bar:
+the app reinstalls the latest official build — which bundles the viewer and the
+Print2PACS ffmpeg — over the GitHub self-update path, keeping your settings. The
+same repair offer appears for any missing optional component, on any version.
+
 ## De-identification
 
 The **De-identify Files** tool (same engine as the Store Receiver) offers a
