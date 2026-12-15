@@ -91,15 +91,21 @@ def _get(url: str, timeout: int = 15) -> bytes:
         return r.read()
 
 
-def check_latest(timeout: int = 15) -> UpdateInfo | None:
-    """Return UpdateInfo if a newer release exists, else None. Never raises."""
+def latest_release(timeout: int = 15) -> UpdateInfo | None:
+    """Return the latest release's exe UpdateInfo regardless of version.
+
+    Used both by ``check_latest`` (which then applies the newer-than check) and
+    by the component-repair path, which reinstalls the latest official build to
+    restore an optional component even when the version is not newer. Never
+    raises; returns None if offline, no release, or no verifiable exe asset.
+    """
     try:
         data = json.loads(_get(_API_LATEST, timeout))
     except Exception as exc:  # noqa: BLE001 - offline / no releases / rate limit
         log.info("Update check skipped: %s", exc)
         return None
     tag = str(data.get("tag_name", "") or "")
-    if not tag or not is_newer(tag, __version__):
+    if not tag:
         return None
     exe_url = sha_url = None
     size = 0
@@ -118,6 +124,42 @@ def check_latest(timeout: int = 15) -> UpdateInfo | None:
     return UpdateInfo(version=tag.lstrip("vV"), tag=tag, url=exe_url, size=size,
                       sha256_url=sha_url,
                       notes=str(data.get("body", "") or "")[:4000])
+
+
+def check_latest(timeout: int = 15) -> UpdateInfo | None:
+    """Return UpdateInfo if a *newer* release exists, else None. Never raises."""
+    info = latest_release(timeout)
+    if info is None or not is_newer(info.tag, __version__):
+        return None
+    return info
+
+
+def missing_components() -> list[str]:
+    """Friendly names of optional bundles absent from *this built exe*.
+
+    The OHIF viewer and ffmpeg are fetched at build time and baked into the exe;
+    a build packaged without them leaves the user stuck. This reports which are
+    missing so the app can offer to reinstall the official build that includes
+    them. Only meaningful for a frozen exe -- in a dev checkout the components
+    come from the fetch scripts, so this returns an empty list.
+    """
+    from . import paths
+    if not paths.is_frozen():
+        return []
+    missing: list[str] = []
+    try:
+        from .tools import ohif
+        if not ohif.available():
+            missing.append("OHIF viewer")
+    except Exception:  # noqa: BLE001 - detection must never crash the app
+        pass
+    try:
+        from .print2pacs import ffmpeg_tools
+        if not ffmpeg_tools.bundled_ffmpeg_present():
+            missing.append("Video support (ffmpeg)")
+    except Exception:  # noqa: BLE001
+        pass
+    return missing
 
 
 def download(info: UpdateInfo, dest: Path, progress=None,

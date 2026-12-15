@@ -216,10 +216,16 @@ class PreviewPanel(ToolPanel):
         """Show everything that was opened (all series, not just the one
         previewed here) in the bundled OHIF viewer."""
         if not ohif.available():
-            messagebox.showinfo(
-                "OHIF viewer",
-                "The OHIF viewer is not bundled with this build.\n\n"
-                "Developers: run  python scripts/fetch_ohif.py", parent=self)
+            from .. import paths
+            if paths.is_frozen():
+                msg = ("The OHIF viewer is not included in this build.\n\n"
+                       "Click ↑ Repair components in the top bar (or install "
+                       "the latest official release) to add it — no settings "
+                       "are lost.")
+            else:
+                msg = ("The OHIF viewer is not bundled with this build.\n\n"
+                       "Developers: run  python scripts/fetch_ohif.py")
+            messagebox.showinfo("OHIF viewer", msg, parent=self)
             return
         roots = self._roots
         if not roots:

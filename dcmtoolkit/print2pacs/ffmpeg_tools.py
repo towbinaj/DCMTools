@@ -22,9 +22,23 @@ class FFmpegNotFound(Exception):
     pass
 
 
+def _bundled_ffmpeg() -> Path:
+    return paths.resource_dir() / "assets" / "ffmpeg" / _EXE
+
+
+def bundled_ffmpeg_present() -> bool:
+    """True when ffmpeg is bundled *in this build* (ignores system PATH).
+
+    Used by the updater to tell whether the optional ffmpeg component was
+    packaged into the exe, independently of whether some ffmpeg happens to be
+    on PATH.
+    """
+    return _bundled_ffmpeg().exists()
+
+
 def ffmpeg_path() -> str | None:
     """Return the ffmpeg executable path: bundled first, then PATH."""
-    bundled = paths.resource_dir() / "assets" / "ffmpeg" / _EXE
+    bundled = _bundled_ffmpeg()
     if bundled.exists():
         return str(bundled)
     return shutil.which("ffmpeg")

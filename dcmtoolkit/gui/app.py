@@ -135,6 +135,14 @@ class App(*_APP_BASES):
             status, text="", height=20, width=0, fg_color="#2e8b57",
             hover_color="#3fa06a", font=ctk.CTkFont(size=11, weight="bold"),
             command=self._start_update)
+        # Component repair notice (hidden unless this build is missing an
+        # optional bundle, e.g. the OHIF viewer or ffmpeg).
+        self._repair_info = None
+        self._missing_components: list[str] = []
+        self.repair_btn = ctk.CTkButton(
+            status, text="", height=20, width=0, fg_color="#b5651d",
+            hover_color="#c8761f", font=ctk.CTkFont(size=11, weight="bold"),
+            command=self._start_repair)
 
         # Restore the last-used tool, else show the first panel.
         self._current = ""
@@ -170,6 +178,8 @@ class App(*_APP_BASES):
         from .. import updater
         self._update_info = info
         if info:
+            # A newer official build also carries the optional components, so a
+            # normal update supersedes any repair offer.
             self.update_btn.configure(text=f"⬆ Update to v{info.version}")
             self.update_btn.pack(side="right", padx=8)
             if manual and messagebox.askyesno(
@@ -178,7 +188,21 @@ class App(*_APP_BASES):
                     f"(you have {updater.current_version()}).\n\nInstall now? "
                     "The app will restart; your settings are kept."):
                 self._start_update()
-        elif manual:
+            return
+
+        # No newer version. If this build is missing an optional component,
+        # offer to reinstall the latest official build (which bundles them).
+        missing = updater.missing_components() if updater.can_self_update() else []
+        if missing:
+            self._repair_info = updater.latest_release()
+            if self._repair_info:
+                self._missing_components = missing
+                self.repair_btn.configure(text="⬑ Repair components")
+                self.repair_btn.pack(side="right", padx=8)
+                if manual:
+                    self._start_repair()
+                return
+        if manual:
             messagebox.showinfo(
                 "Up to date",
                 f"You are on the latest version ({updater.current_version()}).")
@@ -199,7 +223,34 @@ class App(*_APP_BASES):
                 f"Download and install v{info.version}? The app will close and "
                 "reopen on the new version. Your settings are preserved."):
             return
+        self._run_download(info)
 
+    def _start_repair(self) -> None:
+        """Reinstall the latest official build to restore a missing component."""
+        from tkinter import messagebox
+        from .. import updater
+        info = self._repair_info
+        if not info:
+            return
+        if not updater.can_self_update():
+            return
+        names = ", ".join(self._missing_components) or "components"
+        ver_note = (f"the latest official version (v{info.version})"
+                    if updater.is_newer(info.tag, updater.current_version())
+                    or info.version == updater.current_version()
+                    else f"official version v{info.version} (your version "
+                         f"number may change)")
+        if not messagebox.askyesno(
+                "Repair components",
+                f"This build is missing: {names}.\n\n"
+                f"Reinstall {ver_note}? It includes the missing component(s). "
+                "This downloads the full app (~300 MB); the app will close and "
+                "reopen. Your settings are preserved."):
+            return
+        self._run_download(info)
+
+    def _run_download(self, info) -> None:
+        from .. import updater
         top = ctk.CTkToplevel(self)
         top.title("Updating")
         top.geometry("360x110")
