@@ -242,6 +242,9 @@ the bottom confirms each change. Two refinements:
 - **Calling AE (optional)** — present a specific local AE title to *this*
   destination (e.g. a RIS that only answers a registered modality AE), without
   changing your app-wide My AE Title.
+- **Test** — C-ECHO a row right where you're editing it, using the values you've
+  typed (even before they're saved), so you can confirm a new destination
+  answers without switching to the Echo All tab. (Not for HL7/MLLP endpoints.)
 
 A template is provided at [`destinations.sample.csv`](destinations.sample.csv)
 (uses the RFC 5737 documentation range, not real hosts).

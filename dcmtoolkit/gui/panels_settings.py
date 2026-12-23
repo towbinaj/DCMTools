@@ -8,34 +8,46 @@ from tkinter import filedialog, messagebox
 import customtkinter as ctk
 
 from .. import config
+from ..net import scu
 from ..importer import (import_legacy, import_any, export_csv, export_json)
 from ..model import (Node, DEST_GROUPS, DEST_GROUP_STORAGE,
                      DEST_GROUP_WORKLIST, DEST_GROUP_HL7, validate_aetitle)
 from .base import ToolPanel
 from .theme import MUTED, SCALE_OPTIONS, DEFAULT_SCALE, apply_scale, scale_name
-from .widgets import PAD
+from .widgets import PAD, run_threaded
 
 
 class _DestRow(ctk.CTkFrame):
     def __init__(self, master, node: Node, on_delete, on_group_change=None,
-                 on_change=None):
+                 on_change=None, app=None):
         super().__init__(master)
         self._on_change = on_change
+        self._app = app
         self.grid_columnconfigure((0, 1, 2), weight=1)
+        # NB: only insert() when there's a value. CustomTkinter clears the
+        # active placeholder the moment insert() runs - even insert(0, "") -
+        # so inserting an empty string leaves a blank field with no hint until
+        # the next focus-out re-activates it. Guarding keeps the hint visible
+        # on a brand-new (blank) row.
         self.name = ctk.CTkEntry(self, placeholder_text="Name")
-        self.name.insert(0, node.name)
+        if node.name:
+            self.name.insert(0, node.name)
         self.name.grid(row=0, column=0, padx=2, pady=2, sticky="ew")
         self.aet = ctk.CTkEntry(self, placeholder_text="AE Title")
-        self.aet.insert(0, node.aetitle)
+        if node.aetitle:
+            self.aet.insert(0, node.aetitle)
         self.aet.grid(row=0, column=1, padx=2, pady=2, sticky="ew")
         self.host = ctk.CTkEntry(self, placeholder_text="Host")
-        self.host.insert(0, node.host)
+        if node.host:
+            self.host.insert(0, node.host)
         self.host.grid(row=0, column=2, padx=2, pady=2, sticky="ew")
         self.port = ctk.CTkEntry(self, width=64, placeholder_text="Port")
-        self.port.insert(0, str(node.port))
+        if node.port:
+            self.port.insert(0, str(node.port))
         self.port.grid(row=0, column=3, padx=2, pady=2)
         self.timeout = ctk.CTkEntry(self, width=52, placeholder_text="Tmo")
-        self.timeout.insert(0, str(node.timeout))
+        if node.timeout:
+            self.timeout.insert(0, str(node.timeout))
         self.timeout.grid(row=0, column=4, padx=2, pady=2)
 
         def group_cmd(_v):
@@ -52,17 +64,26 @@ class _DestRow(ctk.CTkFrame):
         # Optional per-node calling AE (blank = use the app-wide My AE Title).
         self.calling = ctk.CTkEntry(self, width=110,
                                     placeholder_text="Calling AE (opt)")
-        self.calling.insert(0, node.calling_aetitle)
+        if node.calling_aetitle:
+            self.calling.insert(0, node.calling_aetitle)
         self.calling.grid(row=0, column=6, padx=2, pady=2)
         self.tls = ctk.CTkCheckBox(self, text="TLS", width=48,
                                    command=self._changed)
         if node.tls:
             self.tls.select()
         self.tls.grid(row=0, column=7, padx=2, pady=2)
+        # Test this destination with a C-ECHO, right here while editing - no
+        # need to switch to the Echo All tab. Uses the row's current (possibly
+        # unsaved) values and the app-wide My AE Title.
+        self._def_test_fg = None
+        self.test_btn = ctk.CTkButton(self, text="Test", width=48,
+                                      command=self._test)
+        self._def_test_fg = self.test_btn.cget("fg_color")
+        self.test_btn.grid(row=0, column=8, padx=2)
         ctk.CTkButton(self, text="X", width=28, fg_color="#a33",
                       hover_color="#c44",
                       command=lambda: on_delete(self)).grid(
-            row=0, column=8, padx=2)
+            row=0, column=9, padx=2)
         # Autosave when a field loses focus.
         for e in (self.name, self.aet, self.host, self.port, self.timeout,
                   self.calling):
@@ -84,6 +105,49 @@ class _DestRow(ctk.CTkFrame):
             "#d9695f" if validate_aetitle(self.calling.get().strip(),
                                           allow_empty=True)
             else self._def_border))
+
+    def _test(self) -> None:
+        """C-ECHO this destination as currently typed and show the result."""
+        if self.group.get() == DEST_GROUP_HL7:
+            messagebox.showinfo(
+                "Test destination",
+                "C-ECHO doesn't apply to HL7 / MLLP endpoints.")
+            return
+        node = self.to_node()
+        if node is None:
+            messagebox.showinfo(
+                "Test destination",
+                "Enter an AE title and host before testing.")
+            return
+        if self._app is None:          # defensive; always set in normal use
+            return
+        my_ae = self._app.settings.my_aetitle
+        tls = self._app.tls_args_for(node)
+        self.test_btn.configure(state="disabled", text="…",
+                                fg_color=self._def_test_fg)
+
+        def work():
+            return scu.c_echo(my_ae, node, timeout=min(node.timeout, 15),
+                              tls_args=tls)
+
+        def done(result):
+            self.test_btn.configure(
+                state="normal", text="Test",
+                fg_color="#2e8b57" if result.success else "#d9695f")
+            label = node.name or node.aetitle or node.host
+            if result.success:
+                messagebox.showinfo("Test destination",
+                                    f"{label}: {result.message}")
+            else:
+                messagebox.showerror("Test destination",
+                                     f"{label}: {result.message}")
+
+        def err(exc, _tb):
+            self.test_btn.configure(state="normal", text="Test",
+                                    fg_color="#d9695f")
+            messagebox.showerror("Test destination", f"Echo failed: {exc}")
+
+        run_threaded(self, work, done, err)
 
     def _changed(self) -> None:
         self._validate_fields()
@@ -321,7 +385,7 @@ class SettingsPanel(ToolPanel):
                             group=group),
                        on_delete=self._delete_row,
                        on_group_change=self._relayout,
-                       on_change=self._autosave)
+                       on_change=self._autosave, app=self.app)
         self._rows.append(row)
         self._relayout()
         # Scroll the new row into view - a new HL7/MLLP or Worklist row lands at
@@ -349,7 +413,7 @@ class SettingsPanel(ToolPanel):
         self._rows.append(_DestRow(self.rows_frame, node,
                                    on_delete=self._delete_row,
                                    on_group_change=self._relayout,
-                                   on_change=self._autosave))
+                                   on_change=self._autosave, app=self.app))
 
     def _delete_row(self, row: _DestRow) -> None:
         row.destroy()
