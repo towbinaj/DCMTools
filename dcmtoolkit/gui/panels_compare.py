@@ -13,7 +13,7 @@ from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
-from ..tools import compare, tagclass, validity, conformance
+from ..tools import compare, tagclass, validity, conformance, phi
 from .base import ToolPanel
 from .table import SortableTable
 from .theme import MUTED
@@ -30,12 +30,15 @@ _DIFF_COLOR = {"different": "#d9a441", "only_a": "#7b8ce0",
 _TC_COLS = [
     ("v", "V", 34, "str"),
     ("status", "Status", 80, "str"),
+    ("phi", "PHI", 46, "str"),   # hidden unless Flag PHI is on
     ("cls", "Class", 110, "str"),
     ("tag", "Tag", 110, "str"),
     ("keyword", "Keyword", 220, "str"),
     ("a", "A", 240, "str"),
     ("b", "B", 240, "str"),
 ]
+# Table columns when Flag PHI is off (the "phi" column stays hidden).
+_TC_COLS_NO_PHI = ["v", "status", "cls", "tag", "keyword", "a", "b"]
 
 
 class ComparePanel(ToolPanel):
@@ -50,7 +53,7 @@ class ComparePanel(ToolPanel):
         self._diff = []
         self._summ = {"a": None, "b": None}
         self.body.grid_columnconfigure(0, weight=1)
-        self.body.grid_rowconfigure(4, weight=1)
+        self.body.grid_rowconfigure(5, weight=1)
         self.log.grid_remove()
 
         top = ctk.CTkFrame(self.body)
@@ -126,18 +129,38 @@ class ComparePanel(ToolPanel):
             cb.pack(side="left", padx=4)
             self.status_vars[key] = cb
 
+        # PHI flagging (same PS3.15-grounded rules + icons as Tag Lister and the
+        # PHI Check tool). When on, rows are filtered to the selected PHI types.
+        phibar = ctk.CTkFrame(self.body, fg_color="transparent")
+        phibar.grid(row=4, column=0, sticky="ew", padx=PAD, pady=(2, 0))
+        self.phi_chk = ctk.CTkCheckBox(phibar, text="⚑ Flag PHI",
+                                       command=self._render)
+        self.phi_chk.pack(side="left", padx=(0, PAD))
+        ctk.CTkLabel(phibar, text="type:").pack(side="left")
+        self.phi_type_vars = {}
+        for cat in (phi.IDENTITY, phi.QUASI, phi.POSSIBLE):
+            cb = ctk.CTkCheckBox(
+                phibar, width=20, command=self._render,
+                text=f"{phi.ICONS[cat]} {phi.LABELS[cat]}")
+            cb.select()
+            cb.pack(side="left", padx=4)
+            self.phi_type_vars[cat] = cb
+
         self.table = SortableTable(self.body, _TC_COLS, filter_box=False,
                                    selection_bar=False, selectmode="none",
                                    height=16)
         for col in ("keyword", "a", "b"):
             self.table.stretch_column(col)
-        self.table.grid(row=4, column=0, sticky="nsew", padx=PAD, pady=PAD)
+        self.table.set_visible_columns(_TC_COLS_NO_PHI)   # phi hidden until on
+        self.table.grid(row=5, column=0, sticky="nsew", padx=PAD, pady=PAD)
         for key, col in _DIFF_COLOR.items():
             if col:
                 self.table.tag_style(f"d_{key}", foreground=col)
+        for cat, col in phi.COLORS.items():
+            self.table.tag_style(f"phi_{cat}", foreground=col)
         self.summary = ctk.CTkLabel(self.body, text="", anchor="w",
                                     text_color=MUTED)
-        self.summary.grid(row=5, column=0, sticky="w", padx=PAD, pady=(0, PAD))
+        self.summary.grid(row=6, column=0, sticky="w", padx=PAD, pady=(0, PAD))
 
         self._mode_changed()
 
@@ -282,6 +305,16 @@ class ComparePanel(ToolPanel):
 
         run_threaded(self, work, done, err)
 
+    def _row_phi(self, r) -> str:
+        """PHI category (phi.classify) for a diff row, or CLEAR if the tag
+        string can't be parsed into a (group, element)."""
+        m = tagclass._TAG_RE.search(r.tag or "")
+        if not m:
+            return phi.CLEAR
+        cat, _reason = phi.classify(int(m.group(1), 16), int(m.group(2), 16),
+                                    r.vr, r.keyword)
+        return cat
+
     def _render(self) -> None:
         if not self._diff:
             self.table.clear()
@@ -290,7 +323,19 @@ class ComparePanel(ToolPanel):
         sel = {c for c, v in self.class_vars.items() if v.get()}
         sel_status = {k for k, v in self.status_vars.items() if v.get()}
         terms = [t for t in self.search.get().lower().split() if t]
+        phi_on = bool(self.phi_chk.get())
+        # When flagging PHI, rows are filtered to the selected PHI types
+        # (direct identifier / quasi / review); non-PHI (clear) tags drop out.
+        sel_phi = ({c for c, v in self.phi_type_vars.items() if v.get()}
+                   if phi_on else set())
+        if phi_on:
+            self.table.set_visible_columns(
+                ["v", "status", "phi", "cls", "tag", "keyword", "a", "b"])
+        else:
+            self.table.set_visible_columns(_TC_COLS_NO_PHI)
+
         counts = {"different": 0, "only_a": 0, "only_b": 0, "same": 0}
+        phi_counts = {phi.IDENTITY: 0, phi.QUASI: 0, phi.POSSIBLE: 0}
         rows_out = []
         for idx, r in enumerate(self._diff):
             counts[r.status] += 1
@@ -303,16 +348,31 @@ class ComparePanel(ToolPanel):
             hay = f"{r.tag} {r.keyword} {r.a} {r.b} {r.cls}".lower()
             if not all(t in hay for t in terms):
                 continue
+            cat = None
+            if phi_on:
+                cat = self._row_phi(r)
+                if cat not in sel_phi:
+                    continue
+                phi_counts[cat] = phi_counts.get(cat, 0) + 1
             vals = {"v": validity.ICONS[r.validity], "status": _STATUS[r.status],
+                    "phi": phi.ICONS[cat] if phi_on else "",
                     "cls": r.cls, "tag": r.tag, "keyword": r.keyword,
                     "a": r.a, "b": r.b}
-            rows_out.append((idx, vals, f"d_{r.status}"))
+            tag = f"phi_{cat}" if phi_on else f"d_{r.status}"
+            rows_out.append((idx, vals, tag))
         self.table.set_rows(rows_out)
         sa, sb = self._summ["a"], self._summ["b"]
-        self.summary.configure(
-            text=f"A: {sa.instances} img   |   B: {sb.instances} img   |   "
-                 f"{counts['different']} different, {counts['only_a']} A-only, "
-                 f"{counts['only_b']} B-only, {counts['same']} same")
+        text = (f"A: {sa.instances} img   |   B: {sb.instances} img   |   "
+                f"{counts['different']} different, {counts['only_a']} A-only, "
+                f"{counts['only_b']} B-only, {counts['same']} same")
+        if phi_on:
+            legend = "   ".join(f"{phi.ICONS[c]} {phi.LABELS[c]}"
+                                for c in (phi.IDENTITY, phi.QUASI,
+                                          phi.POSSIBLE))
+            text += (f"\n[PHI]  {legend}   —   {phi_counts[phi.IDENTITY]} "
+                     f"direct, {phi_counts[phi.QUASI]} quasi, "
+                     f"{phi_counts[phi.POSSIBLE]} review")
+        self.summary.configure(text=text)
 
     def _export(self) -> None:
         if not self._diff:
